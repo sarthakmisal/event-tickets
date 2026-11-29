@@ -138,6 +138,12 @@ export function ScannerPage() {
                 {result.attendeeName ?? result.code}
                 {result.inside !== null ? ` · ${result.inside} inside` : ''}
               </span>
+              {(result.seatLabel || result.ticketType) && (
+                <span className="scan-seat">
+                  {result.ticketType}
+                  {result.seatLabel ? `, seat ${result.seatLabel}` : ''}
+                </span>
+              )}
             </div>
           </div>
         )}

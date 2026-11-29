@@ -14,7 +14,10 @@ interface PublicDeps {
   bookings: BookingsService;
   tickets: TicketsService;
   /** Present only with the mock payment provider, for the development checkout. */
-  mockPay?: (orderId: string) => {
+  mockPay?: (
+    orderId: string,
+    outcome?: 'captured' | 'authorized' | 'failed',
+  ) => {
     providerOrderId: string;
     providerPaymentId: string;
     signature: string;
@@ -48,6 +51,10 @@ export function createPublicRouter({
     res.json({ event: await events.getPublic(idParam(req)) });
   });
 
+  router.get('/events/:id/seats', async (req, res) => {
+    res.set('Cache-Control', 'no-store').json(await events.seatMap(idParam(req)));
+  });
+
   router.post('/events/:id/bookings', bookingLimiter, async (req, res) => {
     const created = await bookings.create(idParam(req), parseBody(createBookingSchema, req.body));
     res.status(201).json(created);
@@ -63,17 +70,35 @@ export function createPublicRouter({
     res.json(await bookings.confirm(idParam(req), t, parseBody(confirmPaymentSchema, req.body)));
   });
 
+  router.post('/bookings/:id/refresh', async (req, res) => {
+    const { t } = parseBody(tokenQuery, req.query);
+    res.json(await bookings.refresh(idParam(req), t));
+  });
+
+  router.post('/bookings/:id/cancel', bookingLimiter, async (req, res) => {
+    const { t } = parseBody(tokenQuery, req.query);
+    res.json(await bookings.cancel(idParam(req), t));
+  });
+
+  router.get('/tickets/:code/qr.png', async (req, res) => {
+    const png = await tickets.qrPng(String(req.params.code));
+    res.set({ 'Content-Type': 'image/png', 'Cache-Control': 'private, max-age=86400' }).send(png);
+  });
+
   router.get('/tickets/:code', async (req, res) => {
     res.json(await tickets.view(String(req.params.code)));
   });
 
   if (mockPay) {
     router.post('/dev/mock-pay', (req, res) => {
-      const { orderId } = parseBody(
-        z.object({ orderId: z.string().startsWith('order_mock_') }),
+      const { orderId, outcome } = parseBody(
+        z.object({
+          orderId: z.string().startsWith('order_mock_'),
+          outcome: z.enum(['captured', 'authorized', 'failed']).default('captured'),
+        }),
         req.body,
       );
-      res.json(mockPay(orderId));
+      res.json(mockPay(orderId, outcome));
     });
   }
 

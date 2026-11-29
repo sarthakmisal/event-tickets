@@ -2,8 +2,10 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import type { Role } from '@et/shared';
 import { DemoDock } from '../demo/DemoDock';
 import { BookingPage } from '../features/public/BookingPage';
-import { PublicEventPage } from '../features/public/PublicEventPage';
-import { PublicEventsPage } from '../features/public/PublicEventsPage';
+import { BookPage } from '../features/site/BookPage';
+import { EventPage } from '../features/site/EventPage';
+import { ExplorePage } from '../features/site/ExplorePage';
+import { HomePage } from '../features/site/HomePage';
 import { TicketPage } from '../features/public/TicketPage';
 import { DashboardPage } from '../features/dashboard/DashboardPage';
 import { EventDetailPage } from '../features/events/EventDetailPage';
@@ -22,7 +24,7 @@ function Protected({ roles, children }: { roles?: Role[]; children: JSX.Element 
   if (user === undefined) return <div className="empty">Loading…</div>;
   if (user === null) return <Navigate to="/login" replace />;
   if (roles && !roles.includes(user.role))
-    return <Navigate to={user.role === 'GATE_STAFF' ? '/gate' : '/'} replace />;
+    return <Navigate to={user.role === 'GATE_STAFF' ? '/admin/gate' : '/admin'} replace />;
   return children;
 }
 
@@ -34,13 +36,18 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
 
-        {/* customer-facing, no login */}
-        <Route path="/e" element={<PublicEventsPage />} />
-        <Route path="/e/:id" element={<PublicEventPage />} />
+        {/* the public site, no login */}
+        <Route path="/" element={<HomePage />} />
+        <Route path="/explore" element={<ExplorePage />} />
+        <Route path="/explore/:category" element={<ExplorePage />} />
+        <Route path="/e" element={<Navigate to="/explore" replace />} />
+        <Route path="/e/:id" element={<EventPage />} />
+        <Route path="/e/:id/book" element={<BookPage />} />
         <Route path="/b/:id" element={<BookingPage />} />
         <Route path="/t/:code" element={<TicketPage />} />
 
         <Route
+          path="/admin"
           element={
             <Protected>
               <Shell />

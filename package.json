@@ -19,6 +19,7 @@
     "build:demo": "npm run build:demo -w @et/web",
     "db:migrate": "npm run db:migrate -w @et/api",
     "db:seed": "npm run db:seed -w @et/api",
+    "db:showcase": "npm run db:showcase -w @et/api",
     "typecheck": "npm run typecheck -ws --if-present",
     "lint": "eslint .",
     "format": "prettier --write .",

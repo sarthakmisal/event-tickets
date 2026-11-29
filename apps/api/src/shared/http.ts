@@ -1,3 +1,4 @@
+import { GatewayUnavailableError } from '../integrations/payments/gateway';
 import type { ErrorRequestHandler, Request, RequestHandler } from 'express';
 import type { Logger } from 'pino';
 import { z, ZodError } from 'zod';
@@ -43,6 +44,13 @@ export function createErrorHandler(log: Logger): ErrorRequestHandler {
     if (appError) {
       res.status(appError.status).json({
         error: { code: appError.code, message: appError.message, field: appError.field },
+      });
+      return;
+    }
+    if (err instanceof GatewayUnavailableError) {
+      log.warn({ err, url: req.originalUrl }, 'payment provider unavailable');
+      res.status(503).json({
+        error: { code: 'UPSTREAM', message: 'Payment provider is unavailable, please try again' },
       });
       return;
     }

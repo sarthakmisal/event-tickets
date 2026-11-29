@@ -6,6 +6,8 @@ import { AuthProvider } from './app/auth';
 import { ToastProvider } from './components/ui';
 import './styles/app.css';
 import './styles/extra.css';
+import './styles/fonts.css';
+import './styles/site.css';
 
 const app = (
   <ToastProvider>
@@ -19,7 +21,7 @@ const app = (
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {__DEMO__ ? (
-      <MemoryRouter initialEntries={['/login']}>{app}</MemoryRouter>
+      <MemoryRouter initialEntries={['/']}>{app}</MemoryRouter>
     ) : (
       <BrowserRouter>{app}</BrowserRouter>
     )}

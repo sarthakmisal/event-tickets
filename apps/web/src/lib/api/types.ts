@@ -21,6 +21,9 @@ import type {
   UpdateOrganiserInput,
   UserDto,
   WhatsAppStatusDto,
+  SeatMapDto,
+  MediaDto,
+  UpdateSeatingInput,
 } from '@et/shared';
 
 export class ApiError extends Error {
@@ -62,7 +65,11 @@ export interface Api {
     get(id: string): Promise<EventDto>;
     create(input: CreateEventInput): Promise<EventDto>;
     update(id: string, input: UpdateEventInput): Promise<EventDto>;
+    /** Replaces ticket types and the seat layout. */
+    saveSeating(id: string, input: UpdateSeatingInput): Promise<EventDto>;
   };
+  /** Poster/banner uploads (already resized in the browser). */
+  media: { upload(file: Blob): Promise<MediaDto> };
   bookings: { list(eventId?: string): Promise<BookingDto[]> };
   staff: {
     list(): Promise<UserDto[]>;
@@ -85,11 +92,17 @@ export interface Api {
   public: {
     events(): Promise<PublicEventDto[]>;
     event(id: string): Promise<PublicEventDto>;
+    /** Live seat availability for seated events. */
+    seats(id: string): Promise<SeatMapDto>;
     book(eventId: string, input: CreateBookingInput): Promise<CreatedBookingDto>;
     booking(id: string, token: string): Promise<PublicBookingDto>;
     confirm(id: string, token: string, input: ConfirmPaymentInput): Promise<PublicBookingDto>;
+    /** Re-checks an open payment with the provider (server-throttled) and returns the booking. */
+    refresh(id: string, token: string): Promise<PublicBookingDto>;
+    /** Customer went back without paying: releases the seats unless money already arrived. */
+    cancel(id: string, token: string): Promise<PublicBookingDto>;
     ticket(code: string): Promise<TicketViewDto>;
     /** Development checkout only (mock payment provider). */
-    mockPay(orderId: string): Promise<MockPayment>;
+    mockPay(orderId: string, outcome?: 'captured' | 'failed'): Promise<MockPayment>;
   };
 }

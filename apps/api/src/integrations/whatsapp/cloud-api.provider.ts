@@ -9,7 +9,7 @@ export type CloudApiConfig = {
   fetchImpl?: typeof fetch;
 };
 
-/** Official WhatsApp Business Cloud API (Meta). Plain-text messages. */
+/** Official WhatsApp Business Cloud API (Meta). Text, or an image by URL with a caption. */
 export function createCloudApiProvider(config: CloudApiConfig): WhatsAppProvider {
   const { token, phoneNumberId, countryCode, apiVersion = 'v21.0', fetchImpl = fetch } = config;
   const url = `https://graph.facebook.com/${apiVersion}/${phoneNumberId}/messages`;
@@ -20,15 +20,18 @@ export function createCloudApiProvider(config: CloudApiConfig): WhatsAppProvider
 
   return {
     name: 'cloud-api',
-    async send({ toPhone, body }) {
+    async send({ toPhone, body, image }) {
+      // Meta downloads the image itself, so it needs a public https URL; otherwise send text only.
+      const withImage = image && image.url.startsWith('https://');
       const res = await fetchImpl(url, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messaging_product: 'whatsapp',
           to: toE164(toPhone),
-          type: 'text',
-          text: { body, preview_url: true },
+          ...(withImage
+            ? { type: 'image', image: { link: image.url, caption: body.slice(0, 1024) } }
+            : { type: 'text', text: { body, preview_url: true } }),
         }),
       });
       if (!res.ok) {

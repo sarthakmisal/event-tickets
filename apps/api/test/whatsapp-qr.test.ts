@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { BufferJSON } from '@whiskeysockets/baileys';
 import { createAuthStore } from '../src/integrations/whatsapp/qr/auth-store';
+import { createQrWhatsApp } from '../src/integrations/whatsapp/qr/manager';
+import { createLogger } from '../src/shared/logger';
 import { fakeSocketFactory, tick } from './fake-whatsapp';
 import {
   booking,
@@ -32,7 +34,7 @@ beforeAll(async () => {
   anon = client(ctx.app);
 });
 afterAll(async () => {
-  ctx.whatsappQr?.stopAll();
+  await ctx.whatsappQr?.stopAll();
   await ctx.close();
 });
 
@@ -175,7 +177,7 @@ describe('session lifecycle', () => {
     await owner.post('/api/whatsapp/connect');
     sockets.at(-1)!.emit({ connection: 'open', userPhone: '919876543210' });
     await tick(50); // markRegistered write
-    ctx.whatsappQr!.stopAll();
+    await ctx.whatsappQr!.stopAll();
     expect((await status(owner)).state).toBe('DISCONNECTED');
 
     const count = sockets.length;
@@ -205,7 +207,87 @@ describe('session lifecycle', () => {
   });
 });
 
+describe('two servers on one database', () => {
+  const server = (holder: string) => {
+    const { factory: f, sockets: s } = fakeSocketFactory();
+    const qr = createQrWhatsApp({
+      store: createAuthStore(ctx.db),
+      createSocket: f,
+      log: createLogger('silent'),
+      minGapMs: 0,
+      dailyLimit: 100,
+      overrides: { holder, leaseRetryMs: 100 },
+    });
+    return { qr, sockets: s };
+  };
+
+  it('only one runs the number; the other takes over when the first stops', async () => {
+    const a = server('laptop:1:aaaa');
+    const b = server('render:2:bbbb');
+    await a.qr.connect('org-x');
+    a.sockets[0]!.emit({ connection: 'open', userPhone: '919000000009' });
+    await tick(50);
+
+    await b.qr.connect('org-x');
+    expect(b.sockets).toHaveLength(0); // never opens a second WhatsApp connection
+    expect(b.qr.snapshot('org-x')).toMatchObject({ state: 'DISCONNECTED', error: /laptop/ });
+
+    await a.qr.stopAll(); // e.g. a redeploy: the old process shuts down
+    await tick(300);
+    expect(b.sockets).toHaveLength(1);
+    b.sockets[0]!.emit({ connection: 'open', userPhone: '919000000009' });
+    expect(b.qr.snapshot('org-x').state).toBe('CONNECTED');
+    await b.qr.disconnect('org-x');
+  });
+});
+
+describe('outbox with a linked number', () => {
+  it('a recipient who is not on WhatsApp fails at once instead of retrying for hours', async () => {
+    await owner.post('/api/whatsapp/connect');
+    sockets.at(-1)!.emit({ connection: 'open', userPhone: '919876543210' });
+    sockets.at(-1)!.onWhatsApp = false;
+    const eventId = await publishEvent(organiser, { pricePaise: 1_000, capacity: 5 });
+    const message = await bookAndDeliver(eventId);
+    expect(message).toMatchObject({ status: 'FAILED', attempts: 1 });
+    expect(message.lastError).toMatch(/not on WhatsApp/);
+    sockets.at(-1)!.onWhatsApp = true;
+  });
+});
+
 describe('auth store', () => {
+  it('saves a pairing-sized batch of keys in one go', async () => {
+    const store = createAuthStore(ctx.db);
+    const auth = await store.load('bulk');
+    const keys = Object.fromEntries(
+      Array.from({ length: 1000 }, (_, i) => [
+        String(i),
+        { private: Buffer.from([i % 256]), public: Buffer.from([1]) },
+      ]),
+    );
+    const started = Date.now();
+    await auth.state.keys.set({ 'pre-key': keys });
+    expect(Date.now() - started).toBeLessThan(3000);
+    const read = await auth.state.keys.get('pre-key', ['0', '500', '999']);
+    expect(Object.keys(read).sort()).toEqual(['0', '500', '999']);
+    await auth.state.keys.set({ 'pre-key': { '0': null, '500': null } });
+    expect(Object.keys(await auth.state.keys.get('pre-key', ['0', '500', '999']))).toEqual(['999']);
+    await store.clear('bulk');
+  });
+
+  it('a restart right after pairing reads the just-saved credentials, not stale ones', async () => {
+    const store = createAuthStore(ctx.db);
+    const first = await store.load('pair');
+    first.state.creds.registered = true;
+    void first.saveCreds(); // Baileys does not wait for this
+    void first.state.keys.set({
+      'pre-key': { '1': { private: Buffer.from([1]), public: Buffer.from([2]) } },
+    });
+    const second = await store.load('pair'); // the 515 restart
+    expect(second.state.creds.registered).toBe(true);
+    expect(Object.keys(await second.state.keys.get('pre-key', ['1']))).toEqual(['1']);
+    await store.clear('pair');
+  });
+
   it('round-trips signal keys including binary buffers, and cascades on clear', async () => {
     const store = createAuthStore(ctx.db);
     const auth = await store.load('probe');

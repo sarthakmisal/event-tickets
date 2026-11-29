@@ -1,7 +1,7 @@
 import type { Logger } from '../../../shared/logger';
-import { WhatsAppUnavailableError } from '../provider';
+import { WhatsAppRecipientError, WhatsAppUnavailableError } from '../provider';
 import type { AuthStore } from './auth-store';
-import type { SessionSnapshot, SocketFactory, WaSocket, WaState, ConnectionUpdate } from './types';
+import type { ConnectionUpdate, SessionSnapshot, SocketFactory, WaSocket, WaState } from './types';
 
 export interface SessionOptions {
   /** Minimum pause between two sends; a random extra up to `jitterMs` is added. */
@@ -9,29 +9,69 @@ export interface SessionOptions {
   jitterMs: number;
   /** Messages per day per number. Sending too much, too fast is what gets numbers banned. */
   dailyLimit: number;
+  /** Identifies this process in the session lease (host:pid:random). */
+  holder: string;
+  /** Lease length and renewal period: a crashed process frees the number after `leaseTtlMs`. */
+  leaseTtlMs: number;
+  leaseRenewMs: number;
+  /** How often to retry when another process holds the number. */
+  leaseRetryMs: number;
+  /** Health check period, and how long "connecting" may last before the socket is replaced. */
+  watchdogMs: number;
+  stuckConnectingMs: number;
+  /** Longest wait for WhatsApp to answer a lookup or a send. */
+  sendTimeoutMs: number;
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
   random: () => number;
 }
 
+// WhatsApp disconnect codes (Baileys DisconnectReason).
 const LOGGED_OUT = 401;
 const FORBIDDEN = 403;
 const TIMED_OUT = 408;
-const REPLACED = 440; // the same linked session was opened somewhere else
+const REPLACED = 440; // the same linked session was opened by another copy of the app
+const BAD_SESSION = 500;
 const RESTART_REQUIRED = 515; // WhatsApp asks for a fresh socket right after the QR is scanned
-const MAX_BACKOFF_MS = 30_000;
+const MAX_BACKOFF_MS = 60_000;
+const BAD_SESSION_LIMIT = 3;
 
-/** One linked WhatsApp number: connect/QR/reconnect state machine plus a throttled sender. */
+const shortHolder = (holder: string) => holder.split(':')[0] ?? holder;
+
+class TimeoutError extends Error {}
+function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new TimeoutError(message)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * One linked WhatsApp number: connect / QR / reconnect state machine plus a throttled sender.
+ *
+ * Reliability rules: only the process holding the database lease runs the socket; every failure path
+ * either reconnects with backoff or stops with a reason the panel shows; a watchdog restarts anything
+ * that got stuck; nothing here may throw into the event loop.
+ */
 export class WhatsAppSession {
   private state: WaState = 'DISCONNECTED';
   private qr: string | null = null;
   private phone: string | null = null;
   private lastError: string | null = null;
   private socket: WaSocket | null = null;
+  private opening = false;
   private wanted = false;
   private registered = false;
+  private holdsLease = false;
   private retries = 0;
+  private failuresSinceOpen = 0;
+  private lastActivityAt = 0;
   private reconnectTimer: NodeJS.Timeout | null = null;
+  private leaseTimer: NodeJS.Timeout | null = null;
+  private watchdogTimer: NodeJS.Timeout | null = null;
   private sendChain: Promise<unknown> = Promise.resolve();
   private lastSentAt = 0;
   private sentToday = { day: '', count: 0 };
@@ -55,8 +95,10 @@ export class WhatsAppSession {
   /** Starts (or resumes) the connection. Safe to call repeatedly. */
   async start(): Promise<void> {
     this.wanted = true;
-    if (this.socket) return;
     this.lastError = null;
+    this.startWatchdog();
+    if (this.socket || this.opening) return;
+    this.clearReconnect();
     this.state = 'CONNECTING';
     await this.open();
   }
@@ -64,37 +106,39 @@ export class WhatsAppSession {
   /** Unlinks the number from this app (also removes the device on the phone) and forgets the session. */
   async disconnect(): Promise<void> {
     this.wanted = false;
-    this.clearTimer();
+    this.stopTimers();
     const socket = this.socket;
     this.socket = null;
     try {
-      await socket?.logout();
+      if (socket) await withTimeout(socket.logout(), 10_000, 'logout timed out');
     } catch (err) {
       this.log.warn({ err, ownerKey: this.ownerKey }, 'whatsapp logout failed');
     }
     socket?.close();
     await this.store.clear(this.ownerKey);
+    this.holdsLease = false;
     this.reset();
   }
 
   /** Process shutdown: close the socket but keep the link so the next boot reconnects. */
-  stop(): void {
+  async stop(): Promise<void> {
     this.wanted = false;
-    this.clearTimer();
+    this.stopTimers();
     this.socket?.close();
     this.socket = null;
     this.state = 'DISCONNECTED';
     this.qr = null;
+    await this.releaseLease();
   }
 
-  /** Sends one text, one at a time, with a human-like gap and a daily cap. */
-  send(toPhone: string, body: string): Promise<void> {
-    const run = this.sendChain.then(() => this.sendNow(toPhone, body));
+  /** Sends one text or image, one at a time, with a human-like gap and a daily cap. */
+  send(toPhone: string, body: string, png?: Buffer): Promise<void> {
+    const run = this.sendChain.then(() => this.sendNow(toPhone, body, png));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
 
-  private async sendNow(toPhone: string, body: string): Promise<void> {
+  private async sendNow(toPhone: string, body: string, png?: Buffer): Promise<void> {
     this.assertConnected();
     const day = this.opts.now().toISOString().slice(0, 10);
     if (this.sentToday.day !== day) this.sentToday = { day, count: 0 };
@@ -108,9 +152,18 @@ export class WhatsAppSession {
     if (wait > 0) await this.opts.sleep(wait);
     const socket = this.assertConnected();
 
-    const jid = await socket.resolve(toPhone.replace(/\D/g, ''));
-    if (!jid) throw new Error('This number is not on WhatsApp');
-    await socket.sendText(jid, body);
+    const limit = this.opts.sendTimeoutMs;
+    const jid = await withTimeout(
+      socket.resolve(toPhone.replace(/\D/g, '')),
+      limit,
+      'WhatsApp did not answer the number lookup in time',
+    );
+    if (!jid) throw new WhatsAppRecipientError('This number is not on WhatsApp');
+    await withTimeout(
+      png ? socket.sendImage(jid, png, body) : socket.sendText(jid, body),
+      limit,
+      'WhatsApp did not confirm the send in time',
+    );
     this.lastSentAt = this.opts.now().getTime();
     this.sentToday.count += 1;
   }
@@ -123,21 +176,59 @@ export class WhatsAppSession {
   }
 
   private async open(): Promise<void> {
+    if (!this.wanted || this.opening || this.socket) return;
+    this.opening = true;
     try {
       const auth = await this.store.load(this.ownerKey);
       this.registered = auth.state.creds.registered === true;
+
+      const holder = await this.store.acquireLease(
+        this.ownerKey,
+        this.opts.holder,
+        this.opts.leaseTtlMs,
+      );
+      if (holder) {
+        // Another copy of the app runs this number. Wait for it to stop instead of fighting it.
+        this.holdsLease = false;
+        this.state = 'DISCONNECTED';
+        this.qr = null;
+        this.lastError = `This number is running on another server (${shortHolder(holder)}). Stop it there, or wait: it moves here automatically once that one stops.`;
+        this.log.warn({ ownerKey: this.ownerKey, holder }, 'whatsapp session held elsewhere');
+        this.schedule(this.opts.leaseRetryMs);
+        return;
+      }
+      this.holdsLease = true;
+      this.startLeaseRenewal();
+      if (!this.wanted) return;
+
       const socket = await this.createSocket(auth, this.log);
+      if (!this.wanted) {
+        socket.close();
+        return;
+      }
       this.socket = socket;
-      socket.onUpdate((update) => this.onUpdate(socket, update));
+      this.lastActivityAt = Date.now();
+      if (this.state === 'DISCONNECTED') this.state = 'CONNECTING';
+      socket.onUpdate((update) => {
+        try {
+          this.onUpdate(socket, update);
+        } catch (err) {
+          this.log.error({ err, ownerKey: this.ownerKey }, 'whatsapp update handling failed');
+        }
+      });
     } catch (err) {
       this.log.error({ err, ownerKey: this.ownerKey }, 'whatsapp connect failed');
       this.socket = null;
+      this.lastError = 'Could not start WhatsApp. Retrying automatically';
       this.scheduleReconnect();
+    } finally {
+      this.opening = false;
     }
   }
 
   private onUpdate(socket: WaSocket, update: ConnectionUpdate): void {
     if (socket !== this.socket) return; // an old socket still talking
+    this.lastActivityAt = Date.now();
     if (update.qr) {
       this.state = 'QR';
       this.qr = update.qr;
@@ -145,12 +236,15 @@ export class WhatsAppSession {
     if (update.connection === 'open') {
       this.state = 'CONNECTED';
       this.qr = null;
+      this.lastError = null;
       this.registered = true;
       this.retries = 0;
+      this.failuresSinceOpen = 0;
       this.phone = update.userPhone ?? this.phone;
+      this.log.info({ ownerKey: this.ownerKey, phone: this.phone }, 'whatsapp connected');
       void this.store
         .markRegistered(this.ownerKey, this.phone ?? '')
-        .catch((err) => this.log.error({ err }, 'whatsapp markRegistered failed'));
+        .catch((err: unknown) => this.log.error({ err }, 'whatsapp markRegistered failed'));
     }
     if (update.connection === 'close') void this.onClose(update.closeCode);
   }
@@ -164,35 +258,37 @@ export class WhatsAppSession {
       this.state = 'DISCONNECTED';
       return;
     }
+    this.failuresSinceOpen += 1;
+
     if (code === LOGGED_OUT || code === FORBIDDEN) {
       // Unlinked from the phone (or the number was restricted): the saved session is useless.
       this.log.warn({ ownerKey: this.ownerKey, code }, 'whatsapp session ended');
-      this.lastError =
+      await this.forget(
         code === FORBIDDEN
           ? 'WhatsApp restricted this number'
-          : 'Logged out from the phone. Scan the QR again to reconnect';
-      this.wanted = false;
-      await this.store.clear(this.ownerKey).catch(() => undefined);
-      this.reset();
+          : 'Logged out from the phone. Scan the QR again to reconnect',
+      );
       return;
     }
     if (code === REPLACED) {
-      // Another copy of the app (e.g. local + a deployed server on the same database) took over this
-      // session. Reconnecting would just kick it back out, forever. Stay down and keep the link.
+      // Another copy of the app opened this same session (usually an old version, or a second server on
+      // the same database). Reconnecting would kick it out and get kicked back, forever. Stay down.
       this.log.warn({ ownerKey: this.ownerKey }, 'whatsapp session taken over by another instance');
       this.lastError =
-        'This number is connected from another server. Run the app in only one place per database';
+        'This number was opened by another copy of the app. Run the app in only one place per database, then press Connect';
       this.wanted = false;
+      this.stopTimers();
       this.state = 'DISCONNECTED';
-      this.qr = null;
+      await this.releaseLease();
       return;
     }
     if (code === TIMED_OUT && !this.registered) {
       // QR was never scanned: stop instead of generating QR codes forever.
-      this.lastError = 'QR was not scanned in time, or WhatsApp could not be reached. Try again';
-      this.wanted = false;
-      await this.store.clear(this.ownerKey).catch(() => undefined);
-      this.reset();
+      await this.forget('QR was not scanned in time, or WhatsApp could not be reached. Try again');
+      return;
+    }
+    if (code === BAD_SESSION && this.failuresSinceOpen >= BAD_SESSION_LIMIT) {
+      await this.forget('The saved WhatsApp session is damaged. Scan the QR again');
       return;
     }
     this.state = 'CONNECTING';
@@ -203,21 +299,114 @@ export class WhatsAppSession {
     this.scheduleReconnect();
   }
 
+  /** Stops for good and deletes the saved link, with a reason for the panel. */
+  private async forget(reason: string): Promise<void> {
+    this.lastError = reason;
+    this.wanted = false;
+    this.stopTimers();
+    this.holdsLease = false;
+    await this.store.clear(this.ownerKey).catch(() => undefined);
+    this.reset();
+  }
+
   private scheduleReconnect(): void {
+    const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.retries);
+    this.retries += 1;
+    this.schedule(delay);
+  }
+
+  private schedule(delay: number): void {
     if (!this.wanted) {
       this.state = 'DISCONNECTED';
       return;
     }
-    this.state = 'CONNECTING';
-    const delay = Math.min(MAX_BACKOFF_MS, 1000 * 2 ** this.retries);
-    this.retries += 1;
-    this.clearTimer();
-    this.reconnectTimer = setTimeout(() => void this.open(), delay);
+    if (this.state !== 'DISCONNECTED') this.state = 'CONNECTING';
+    this.clearReconnect();
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.open();
+    }, delay);
+    this.reconnectTimer.unref?.();
   }
 
-  private clearTimer(): void {
+  private startLeaseRenewal(): void {
+    if (this.leaseTimer) return;
+    this.leaseTimer = setInterval(() => void this.renewLease(), this.opts.leaseRenewMs);
+    this.leaseTimer.unref?.();
+  }
+
+  private async renewLease(): Promise<void> {
+    if (!this.wanted || !this.holdsLease) return;
+    try {
+      const holder = await this.store.acquireLease(
+        this.ownerKey,
+        this.opts.holder,
+        this.opts.leaseTtlMs,
+      );
+      if (!holder) return;
+      // We were away too long (database unreachable) and another process took the number over.
+      this.log.warn({ ownerKey: this.ownerKey, holder }, 'whatsapp lease lost');
+      this.holdsLease = false;
+      if (this.leaseTimer) clearInterval(this.leaseTimer);
+      this.leaseTimer = null;
+      const socket = this.socket;
+      this.socket = null;
+      socket?.close();
+      this.state = 'DISCONNECTED';
+      this.lastError = `Another server (${shortHolder(holder)}) took over this number`;
+      this.schedule(this.opts.leaseRetryMs);
+    } catch (err) {
+      // A database blip must not drop a working connection; the next renewal tries again.
+      this.log.warn({ err, ownerKey: this.ownerKey }, 'whatsapp lease renewal failed');
+    }
+  }
+
+  private async releaseLease(): Promise<void> {
+    if (!this.holdsLease) return;
+    this.holdsLease = false;
+    await this.store
+      .releaseLease(this.ownerKey, this.opts.holder)
+      .catch((err: unknown) => this.log.warn({ err }, 'whatsapp lease release failed'));
+  }
+
+  private startWatchdog(): void {
+    if (this.watchdogTimer) return;
+    this.watchdogTimer = setInterval(() => this.watchdog(), this.opts.watchdogMs);
+    this.watchdogTimer.unref?.();
+  }
+
+  /** Recovers from anything that slipped through: a lost timer, or a socket that never finished. */
+  private watchdog(): void {
+    if (!this.wanted) return;
+    if (!this.socket && !this.opening && !this.reconnectTimer) {
+      this.log.warn({ ownerKey: this.ownerKey }, 'whatsapp watchdog: restarting idle session');
+      void this.open();
+      return;
+    }
+    if (
+      this.socket &&
+      this.state === 'CONNECTING' &&
+      Date.now() - this.lastActivityAt > this.opts.stuckConnectingMs
+    ) {
+      this.log.warn({ ownerKey: this.ownerKey }, 'whatsapp watchdog: connection stuck, replacing');
+      const socket = this.socket;
+      this.socket = null;
+      socket.close();
+      this.scheduleReconnect();
+    }
+  }
+
+  private clearReconnect(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+  }
+
+  private stopTimers(): void {
+    this.clearReconnect();
+    if (this.leaseTimer) clearInterval(this.leaseTimer);
+    if (this.watchdogTimer) clearInterval(this.watchdogTimer);
+    this.leaseTimer = null;
+    this.watchdogTimer = null;
   }
 
   private reset(): void {
@@ -226,5 +415,6 @@ export class WhatsAppSession {
     this.phone = null;
     this.registered = false;
     this.retries = 0;
+    this.failuresSinceOpen = 0;
   }
 }

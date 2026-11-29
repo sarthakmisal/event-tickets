@@ -51,6 +51,8 @@ export function createGateService(db: Db, clock: Clock) {
       message: reason ? SCAN_REJECTION_MESSAGES[reason] : okMessage,
       attendeeName: ticket?.attendee_name ?? null,
       eventTitle: ticket?.event_title ?? null,
+      ticketType: ticket?.tier_name ?? null,
+      seatLabel: ticket?.seat_label ?? null,
       inside: ticket ? await tickets.countInside(ticket.event_id) : null,
     };
   }
@@ -62,7 +64,7 @@ export function createGateService(db: Db, clock: Clock) {
         { organiserId: gateScope(actor), statuses: ['PUBLISHED'] },
         clock(),
       );
-      return rows.map(toEventDto);
+      return rows.map((e) => toEventDto(e, []));
     },
 
     async scan(actor: Actor, input: ScanInput): Promise<ScanResultDto> {

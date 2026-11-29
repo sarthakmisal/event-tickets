@@ -11,15 +11,25 @@ export type TicketWithEvent = TicketRow & {
   event_venue: string;
   event_starts_at: Date;
   organiser_id: string;
+  event_poster_id: string | null;
 };
 
 const CODE_RETRIES = 5;
 
 export const ticketsRepository = (db: Executor) => ({
-  /** Inserts one ticket per attendee, retrying on the (very unlikely) code collision. */
-  async issue(bookingId: string, eventId: string, attendeeNames: string[]): Promise<TicketRow[]> {
+  /** Inserts one ticket per booking line, retrying on the (very unlikely) code collision. */
+  async issue(
+    bookingId: string,
+    eventId: string,
+    tickets: {
+      attendeeName: string;
+      tierName: string;
+      seatLabel: string | null;
+      position: number;
+    }[],
+  ): Promise<TicketRow[]> {
     const issued: TicketRow[] = [];
-    for (const attendeeName of attendeeNames) {
+    for (const { attendeeName, tierName, seatLabel, position } of tickets) {
       let row: TicketRow | undefined;
       for (let attempt = 0; attempt < CODE_RETRIES && !row; attempt += 1) {
         row = await db
@@ -28,6 +38,9 @@ export const ticketsRepository = (db: Executor) => ({
             booking_id: bookingId,
             event_id: eventId,
             attendee_name: attendeeName,
+            tier_name: tierName,
+            seat_label: seatLabel,
+            position,
             code: generateTicketCode(randomIntBelow),
           })
           .onConflict((oc) => oc.column('code').doNothing())
@@ -46,6 +59,7 @@ export const ticketsRepository = (db: Executor) => ({
       .selectFrom('tickets')
       .selectAll()
       .where('booking_id', 'in', bookingIds)
+      .orderBy('position')
       .orderBy('created_at')
       .orderBy('code')
       .execute();
@@ -62,6 +76,7 @@ export const ticketsRepository = (db: Executor) => ({
         'e.venue as event_venue',
         'e.starts_at as event_starts_at',
         'e.organiser_id as organiser_id',
+        'e.poster_media_id as event_poster_id',
       ])
       .where('t.code', '=', code)
       .executeTakeFirst();
@@ -85,6 +100,15 @@ export const ticketsRepository = (db: Executor) => ({
       .where('id', '=', id)
       .executeTakeFirst();
     return row?.state;
+  },
+
+  /** A refunded booking's tickets stop working at the gate. */
+  async voidForBooking(bookingId: string): Promise<void> {
+    await db
+      .updateTable('tickets')
+      .set({ state: 'VOID', updated_at: new Date() })
+      .where('booking_id', '=', bookingId)
+      .execute();
   },
 
   async voidForEvent(eventId: string): Promise<void> {

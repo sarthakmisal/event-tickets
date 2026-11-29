@@ -2,10 +2,24 @@
  * Anything that can deliver a WhatsApp text. Implementations: console (dev), the linked-device
  * QR sender and the official Cloud API sender. `send` must throw on failure so the outbox retries.
  */
+/** A picture with a caption (`body`). `png` for senders that upload, `url` for those that fetch it. */
+export interface WhatsAppImage {
+  png: () => Promise<Buffer>;
+  url: string;
+}
+
+export interface WhatsAppMessage {
+  toPhone: string;
+  /** The text, or the caption when `image` is set. */
+  body: string;
+  /** The organiser the message belongs to; providers with per-organiser numbers use it. */
+  senderKey?: string;
+  image?: WhatsAppImage;
+}
+
 export interface WhatsAppProvider {
   readonly name: string;
-  /** `senderKey` is the organiser the message belongs to; providers with per-organiser numbers use it. */
-  send(message: { toPhone: string; body: string; senderKey?: string }): Promise<void>;
+  send(message: WhatsAppMessage): Promise<void>;
 }
 
 /**
@@ -17,5 +31,13 @@ export class WhatsAppUnavailableError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'WhatsAppUnavailableError';
+  }
+}
+
+/** Retrying cannot help (the number is not on WhatsApp): the outbox fails the message at once. */
+export class WhatsAppRecipientError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'WhatsAppRecipientError';
   }
 }

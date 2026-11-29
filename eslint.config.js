@@ -8,7 +8,9 @@ export default tseslint.config(
   {
     // Plain Node scripts (scripts/*.mjs, build.mjs) run outside TypeScript.
     files: ['**/*.mjs'],
-    languageOptions: { globals: { process: 'readonly', console: 'readonly' } },
+    languageOptions: {
+      globals: { process: 'readonly', console: 'readonly', setTimeout: 'readonly' },
+    },
   },
   {
     rules: {

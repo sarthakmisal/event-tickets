@@ -3,12 +3,21 @@ import { Migrator } from 'kysely';
 import type { Db } from './schema';
 import * as init from './migrations/001_init';
 import * as whatsappSessions from './migrations/002_whatsapp_sessions';
+import * as whatsappLease from './migrations/003_whatsapp_lease';
+import * as paymentLifecycle from './migrations/004_payment_lifecycle';
+import * as catalogueSeating from './migrations/005_catalogue_seating';
 
 export function createMigrator(db: Db): Migrator {
   return new Migrator({
     db,
     provider: {
-      getMigrations: async () => ({ '001_init': init, '002_whatsapp_sessions': whatsappSessions }),
+      getMigrations: async () => ({
+        '001_init': init,
+        '002_whatsapp_sessions': whatsappSessions,
+        '003_whatsapp_lease': whatsappLease,
+        '004_payment_lifecycle': paymentLifecycle,
+        '005_catalogue_seating': catalogueSeating,
+      }),
     },
   });
 }

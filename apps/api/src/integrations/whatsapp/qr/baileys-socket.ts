@@ -3,7 +3,20 @@ import makeWASocket, {
   fetchLatestBaileysVersion,
   makeCacheableSignalKeyStore,
 } from '@whiskeysockets/baileys';
+import type { WAVersion } from '@whiskeysockets/baileys';
 import type { ConnectionUpdate, SocketFactory } from './types';
+
+let cachedVersion: { version: WAVersion; at: number } | null = null;
+
+/** Current WhatsApp Web version (cached 6h, 5s lookup budget); the library default when offline. */
+async function webVersion(): Promise<WAVersion | undefined> {
+  if (cachedVersion && Date.now() - cachedVersion.at < 6 * 3_600_000) return cachedVersion.version;
+  const lookup = fetchLatestBaileysVersion().then((v) => v.version);
+  const timeout = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 5_000));
+  const version = await Promise.race([lookup, timeout]).catch(() => undefined);
+  if (version) cachedVersion = { version, at: Date.now() };
+  return version;
+}
 
 /**
  * Adapter from Baileys (unofficial WhatsApp Web client) to our small WaSocket interface.
@@ -11,10 +24,7 @@ import type { ConnectionUpdate, SocketFactory } from './types';
  */
 export const createBaileysSocket: SocketFactory = async (auth, log) => {
   const logger = log.child({ module: 'baileys' }, { level: 'warn' });
-  // Ask for the current WhatsApp Web version; fall back to the library default if that lookup fails.
-  const version = await fetchLatestBaileysVersion()
-    .then((v) => v.version)
-    .catch(() => undefined);
+  const version = await webVersion();
 
   const sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -25,11 +35,20 @@ export const createBaileysSocket: SocketFactory = async (auth, log) => {
     logger,
     browser: Browsers.ubuntu('Event Tickets'),
     markOnlineOnConnect: false, // do not steal "online" from the phone
+    // We only send; skipping chat history keeps pairing fast and the database small.
     syncFullHistory: false,
+    shouldSyncHistoryMessage: () => false,
     generateHighQualityLinkPreview: false,
+    connectTimeoutMs: 30_000,
+    defaultQueryTimeoutMs: 30_000,
+    keepAliveIntervalMs: 25_000,
+    // Asked when a recipient's phone requests a resend; we keep no message store.
+    getMessage: async () => undefined,
   });
 
-  sock.ev.on('creds.update', () => void auth.saveCreds());
+  sock.ev.on('creds.update', () => {
+    auth.saveCreds().catch((err: unknown) => log.error({ err }, 'whatsapp creds save failed'));
+  });
 
   return {
     onUpdate(listener) {
@@ -47,7 +66,7 @@ export const createBaileysSocket: SocketFactory = async (auth, log) => {
           const code = error?.output?.statusCode;
           if (code !== undefined) update.closeCode = code;
         }
-        listener(update);
+        if (update.qr || update.connection) listener(update);
       });
     },
     async resolve(phoneDigits) {
@@ -58,11 +77,18 @@ export const createBaileysSocket: SocketFactory = async (auth, log) => {
     async sendText(jid, text) {
       await sock.sendMessage(jid, { text });
     },
+    async sendImage(jid, png, caption) {
+      await sock.sendMessage(jid, { image: png, mimetype: 'image/png', caption });
+    },
     async logout() {
       await sock.logout();
     },
     close() {
-      sock.end(undefined);
+      try {
+        sock.end(undefined);
+      } catch {
+        // already closed
+      }
     },
   };
 };

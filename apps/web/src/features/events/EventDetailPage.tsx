@@ -3,7 +3,12 @@ import { Link, useParams } from 'react-router-dom';
 import type { EventStatus } from '@et/shared';
 import { bpsToPercent } from '@et/shared';
 import { Icon } from '../../components/Icon';
-import { BookingStatusPill, EventStatusPill, TicketStatePill } from '../../components/status';
+import {
+  paymentNote,
+  BookingStatusPill,
+  EventStatusPill,
+  TicketStatePill,
+} from '../../components/status';
 import { Button, Empty, LoadState, Modal, PageHead, QrImage, useToast } from '../../components/ui';
 import { useUser } from '../../app/auth';
 import { api } from '../../lib/api';
@@ -11,6 +16,7 @@ import { eventLink } from '../../lib/config';
 import { fmtDateTime, formatINR } from '../../lib/format';
 import { errorMessage, useQuery } from '../../lib/hooks';
 import { EventForm } from './EventForm';
+import { SeatingEditor } from './SeatingEditor';
 
 export function EventDetailPage() {
   const { id = '' } = useParams();
@@ -44,6 +50,19 @@ export function EventDetailPage() {
     }
   }
 
+  async function setFeatured(featured: boolean) {
+    setBusy(true);
+    try {
+      await api.events.update(id, { featured });
+      toast(featured ? 'Added to the home page spotlight' : 'Removed from the spotlight');
+      event.reload();
+    } catch (err) {
+      toast(errorMessage(err), 'bad');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const link = eventLink(id);
   const paid = bookings.data?.filter((b) => b.status === 'PAID') ?? [];
   const gross = paid.reduce((n, b) => n + b.amountPaise, 0);
@@ -53,7 +72,7 @@ export function EventDetailPage() {
     <>
       <PageHead
         back={
-          <Link className="back" to="/events">
+          <Link className="back" to="/admin/events">
             <Icon name="back" />
             Events
           </Link>
@@ -65,6 +84,17 @@ export function EventDetailPage() {
         {e && (
           <div className="form-actions">
             <EventStatusPill status={e.status} />
+            {user.role === 'OWNER' && e.status !== 'CANCELLED' && (
+              <Button
+                size="sm"
+                busy={busy}
+                onClick={() => void setFeatured(!e.featured)}
+                title="Show this event in the home page spotlight"
+              >
+                <Icon name="star" />
+                {e.featured ? 'Remove from spotlight' : 'Spotlight'}
+              </Button>
+            )}
             {e.status !== 'CANCELLED' && (
               <Button size="sm" onClick={() => setEditing(true)}>
                 Edit
@@ -115,7 +145,9 @@ export function EventDetailPage() {
             <span className="kpi-label">Gross</span>
             <div className="kpi-value num">{formatINR(gross)}</div>
             <div className="kpi-sub">
-              {e.pricePaise === 0 ? 'Free event' : `${formatINR(e.pricePaise)} per ticket`}
+              {e.pricePaise === 0 && e.tiers.length <= 1
+                ? 'Free event'
+                : `${e.tiers.length > 1 ? 'From ' : ''}${formatINR(e.pricePaise)} per ticket`}
             </div>
           </div>
           <div className="card kpi">
@@ -127,6 +159,7 @@ export function EventDetailPage() {
           </div>
         </div>
       )}
+      {e && <SeatingEditor event={e} onSaved={() => event.reload()} />}
       <div className="split">
         <div className="card">
           <div className="card-head">
@@ -153,19 +186,30 @@ export function EventDetailPage() {
                         {b.customerPhone} · {fmtDateTime(b.createdAt)}
                       </span>
                     </td>
-                    <td data-label="Qty" className="num">
-                      {b.quantity}
+                    <td data-label="Tickets">
+                      <span className="num">{b.quantity}</span>
+                      {b.items.length > 0 && (
+                        <span className="cell-sub">
+                          {[...new Set(b.items.map((i) => i.tierName))].join(', ')}
+                        </span>
+                      )}
                     </td>
                     <td data-label="Amount" className="num">
                       {b.amountPaise === 0 ? 'Free' : formatINR(b.amountPaise)}
                     </td>
                     <td data-label="Status">
                       <BookingStatusPill status={b.status} />
-                      {b.needsRefund && (
-                        <span className="cell-sub" style={{ color: 'var(--bad)' }}>
-                          Refund due
-                        </span>
-                      )}
+                      {(() => {
+                        const note = paymentNote(b);
+                        return note ? (
+                          <span
+                            className="cell-sub"
+                            style={note.tone === 'bad' ? { color: 'var(--bad)' } : undefined}
+                          >
+                            {note.text}
+                          </span>
+                        ) : null;
+                      })()}
                     </td>
                     <td data-label="Tickets" className="full">
                       {b.tickets.map((t) => (
@@ -174,6 +218,11 @@ export function EventDetailPage() {
                           style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}
                         >
                           <code className="vchip">{t.code}</code>
+                          {t.seatLabel && (
+                            <span className="cell-sub" style={{ whiteSpace: 'nowrap' }}>
+                              {t.seatLabel.split(' · ').pop()}
+                            </span>
+                          )}
                           <TicketStatePill state={t.state} />
                         </div>
                       ))}

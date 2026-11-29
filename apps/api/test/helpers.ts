@@ -11,6 +11,8 @@ import { seed } from '../src/db/seed';
 import type { Db } from '../src/db/schema';
 import type { Job } from '../src/jobs/scheduler';
 import type { QrWhatsApp } from '../src/integrations/whatsapp/qr/manager';
+import type { PaymentGateway } from '../src/integrations/payments/gateway';
+import type { MockGateway } from '../src/integrations/payments/mock.gateway';
 import { createLogger } from '../src/shared/logger';
 
 export const PASSWORD = 'Passw0rd!!';
@@ -23,6 +25,9 @@ export interface TestCtx {
   db: Db;
   env: Env;
   jobs: Record<string, Job>;
+  /** The gateway in use; `mock` is set when it is the in-memory mock (the default in tests). */
+  gateway: PaymentGateway;
+  mock: MockGateway | null;
   /** Set when the app runs with WHATSAPP_PROVIDER=qr. */
   whatsappQr: QrWhatsApp | null;
   /** Messages the fake WhatsApp provider delivered. */
@@ -63,7 +68,7 @@ export async function setup(
   let offset = 0;
   let failures = 0;
   const sent: TestCtx['sent'] = [];
-  const { app, jobs, whatsappQr } = buildApp({
+  const { app, jobs, whatsappQr, gateway } = buildApp({
     env,
     db,
     log: createLogger('silent'),
@@ -85,6 +90,8 @@ export async function setup(
     db,
     env,
     jobs: Object.fromEntries(jobs.map((j) => [j.name, j])),
+    gateway,
+    mock: 'simulatePayment' in gateway ? (gateway as MockGateway) : null,
     whatsappQr,
     sent,
     failSends: (n) => {
@@ -97,7 +104,7 @@ export async function setup(
   };
 }
 
-type Method = 'get' | 'post' | 'patch';
+type Method = 'get' | 'post' | 'patch' | 'put';
 
 /** A cookie-carrying HTTP client that always sends the CSRF header. */
 export function client(app: Express) {
@@ -110,6 +117,10 @@ export function client(app: Express) {
     get: (url: string) => call('get', url),
     post: (url: string, body: object = {}) => call('post', url, body),
     patch: (url: string, body: object = {}) => call('patch', url, body),
+    put: (url: string, body: object = {}) => call('put', url, body),
+    /** Raw upload (posters): same cookies and CSRF header. */
+    upload: (url: string, bytes: Buffer, type: string) =>
+      agent.post(url).set('X-Requested-With', 'fetch').set('Content-Type', type).send(bytes),
     async login(login: string, password = PASSWORD) {
       const res = await call('post', '/api/auth/login', { login, password });
       if (res.status !== 200) throw new Error(`login failed for ${login}: ${res.status}`);

@@ -15,7 +15,13 @@ interface RazorpayOptions {
   handler: (r: RazorpayResponse) => void;
   modal: { ondismiss: () => void };
 }
-type RazorpayCtor = new (options: RazorpayOptions) => { open(): void };
+interface RazorpayFailure {
+  error?: { description?: string; reason?: string };
+}
+type RazorpayCtor = new (options: RazorpayOptions) => {
+  open(): void;
+  on(event: 'payment.failed', handler: (r: RazorpayFailure) => void): void;
+};
 
 let loading: Promise<RazorpayCtor> | null = null;
 
@@ -35,14 +41,23 @@ function loadRazorpay(): Promise<RazorpayCtor> {
   return loading;
 }
 
-/** Opens Razorpay Checkout; resolves with the signed result, or null if the customer closed it. */
+export type CheckoutResult =
+  | { kind: 'paid'; confirm: ConfirmPaymentInput }
+  /** Closed without paying; `lastError` is why the last attempt inside the window failed, if one did. */
+  | { kind: 'closed'; lastError: string | null };
+
+/**
+ * Opens Razorpay Checkout. Failed attempts stay inside the window (the customer can retry there); we
+ * only remember the last reason to show it if they close it.
+ */
 export async function payWithRazorpay(
   intent: PaymentIntentDto,
   customer: { name: string; phone: string },
-): Promise<ConfirmPaymentInput | null> {
+): Promise<CheckoutResult> {
   const Razorpay = await loadRazorpay();
   return new Promise((resolve) => {
-    new Razorpay({
+    let lastError: string | null = null;
+    const checkout = new Razorpay({
       key: intent.keyId ?? '',
       order_id: intent.orderId,
       amount: intent.amountPaise,
@@ -51,11 +66,18 @@ export async function payWithRazorpay(
       prefill: { name: customer.name, contact: customer.phone },
       handler: (r) =>
         resolve({
-          providerOrderId: r.razorpay_order_id,
-          providerPaymentId: r.razorpay_payment_id,
-          signature: r.razorpay_signature,
+          kind: 'paid',
+          confirm: {
+            providerOrderId: r.razorpay_order_id,
+            providerPaymentId: r.razorpay_payment_id,
+            signature: r.razorpay_signature,
+          },
         }),
-      modal: { ondismiss: () => resolve(null) },
-    }).open();
+      modal: { ondismiss: () => resolve({ kind: 'closed', lastError }) },
+    });
+    checkout.on('payment.failed', (r) => {
+      lastError = r.error?.description ?? r.error?.reason ?? 'Payment failed';
+    });
+    checkout.open();
   });
 }

@@ -4,17 +4,16 @@ import { randomBytes } from 'node:crypto';
 import { rupeesToPaise, splitCommission } from '@et/shared';
 import { loadEnv } from '../config/env';
 import { bookingsRepository } from '../modules/bookings/bookings.repository';
-import { eventsRepository } from '../modules/events/events.repository';
 import { organisersRepository } from '../modules/organisers/organisers.repository';
 import { ticketsRepository } from '../modules/tickets/tickets.repository';
 import { usersRepository } from '../modules/users/users.repository';
 import { randomToken } from '../shared/crypto';
 import { createDb } from './client';
 import { migrateToLatest } from './migrate';
+import { insertEvent, seedShowcase } from './showcase';
 import type { Db } from './schema';
 
 const OWNER_PHONE = '7498605559';
-const DAY = 86_400_000;
 
 /**
  * Minimal, idempotent starter data: the platform owner (you), one organiser, one gate staff,
@@ -61,29 +60,38 @@ export async function seed(
       organiser_id: organiser.id,
     });
 
-    const base = { organiser_id: organiser.id, commission_bps: organiser.commission_bps };
-    const live = await eventsRepository(trx).insert({
+    const base = { organiserId: organiser.id, commissionBps: organiser.commission_bps };
+    const live = await insertEvent(trx, {
       ...base,
-      title: 'Navratri Garba Night',
-      description: 'Live dhol, food stalls and a full night of garba.',
-      venue: 'Shaniwar Wada Grounds, Pune',
-      starts_at: new Date(Date.now() + 7 * DAY),
-      ends_at: new Date(Date.now() + 7 * DAY + 6 * 3_600_000),
-      price_paise: rupeesToPaise(499),
-      capacity: 200,
-      status: 'PUBLISHED',
+      title: 'Sufi Nights Live',
+      description: 'An evening of qawwali and Sufi music with a live ensemble.',
+      venue: 'Ganesh Kala Krida Manch',
+      city: 'Pune',
+      category: 'Music',
+      language: 'Hindi, Urdu',
+      durationMinutes: 150,
+      inDays: 7,
+      hour: 19,
+      tiers: [{ name: 'General', rupees: 499, capacity: 200 }],
     });
-    await eventsRepository(trx).insert({
+    await insertEvent(trx, {
       ...base,
       title: 'Open Mic Evening (draft)',
-      venue: 'Cafe Roots, Pune',
-      starts_at: new Date(Date.now() + 14 * DAY),
-      price_paise: 0,
-      capacity: 50,
+      description: '',
+      venue: 'Cafe Roots',
+      city: 'Pune',
+      category: 'Comedy',
+      language: 'English',
+      durationMinutes: 120,
+      inDays: 14,
+      hour: 19,
+      status: 'DRAFT',
+      tiers: [{ name: 'Free entry', rupees: 0, capacity: 50 }],
     });
 
-    const amount = live.price_paise * 2;
-    const split = splitCommission(amount, live.commission_bps);
+    const price = rupeesToPaise(499);
+    const amount = price * 2;
+    const split = splitCommission(amount, organiser.commission_bps);
     const booking = await bookingsRepository(trx).insert({
       event_id: live.id,
       customer_name: 'Asha Patil',
@@ -98,8 +106,28 @@ export async function seed(
       organiser_share_paise: split.organiserSharePaise,
       paid_at: new Date(),
     });
-    await ticketsRepository(trx).issue(booking.id, live.id, ['Asha Patil', 'Rohan Patil']);
+    const tickets = ['Asha Patil', 'Rohan Patil'].map((attendeeName, position) => ({
+      attendeeName,
+      tierName: 'General',
+      seatLabel: null,
+      position,
+    }));
+    await trx
+      .insertInto('booking_lines')
+      .values(
+        tickets.map((t) => ({
+          booking_id: booking.id,
+          event_id: live.id,
+          tier_id: live.tierIds[0]!,
+          tier_name: 'General',
+          price_paise: price,
+          position: t.position,
+        })),
+      )
+      .execute();
+    await ticketsRepository(trx).issue(booking.id, live.id, tickets);
   });
+  await seedShowcase(db);
   return true;
 }
 

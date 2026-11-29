@@ -4,18 +4,27 @@ Every action in the panel, by role. All of these were clicked through in a real 
 
 Roles: **Owner** (platform), **Organiser** (runs events), **Gate staff** (scans), **Customer** (no login).
 
-## Customer (no login)
+## Customer (no login) — the public site at `/`
 
-| Where            | Button                  | What happens                                                             |
-| ---------------- | ----------------------- | ------------------------------------------------------------------------ |
-| `/e` events list | Event card              | Opens the event page                                                     |
-| Event page       | `+` / `−`               | Changes ticket count (cannot exceed seats left or 10)                    |
-| Event page       | **Continue · ₹…**       | Holds the seats for 15 minutes and opens payment                         |
-| Payment          | **Pay ₹…**              | Razorpay window (test mode: a stand-in checkout)                         |
-| Payment (test)   | Pay ₹… / Cancel payment | Confirms payment, or closes without paying                               |
-| Payment          | **Back**                | Returns to the form. The hold is not released, it expires after 15 min   |
-| After payment    | Ticket link             | Opens that person's QR ticket. Bookmark it: this is the only way back in |
-| Top right        | Organiser login         | Goes to the sign-in page                                                 |
+| Where              | Button                                       | What happens                                                                                                             |
+| ------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Home `/`           | Spotlight **Book tickets** / dots            | The featured shows rotate every 7 s (paused on hover); the button opens the show                                         |
+| Home / header      | Category links, **All shows**, search        | Open `/explore/<category>`; search matches title, venue, city, organiser, language                                       |
+| `/explore`         | Category / date / **Free** / city chips      | Filter the catalogue (URL keeps the filters, so it can be shared)                                                        |
+| Show page `/e/:id` | **Book tickets**                             | Opens **Confirm your show** (date, time, venue)                                                                          |
+| Confirm your show  | **Continue** (seat map) / **Choose tickets** | Seat map: asks **How many seats?** (1–10), then opens the seat map. Open seating: opens the ticket types                 |
+| Seat map           | A free seat                                  | Picks it and the free seats to its right in the same row and type, up to the number wanted. Tap a picked seat to drop it |
+| Seat map           | Ticket type chips                            | Highlight that type's seats                                                                                              |
+| Seat map           | `+` / `−`                                    | Zoom (on phones the map pans sideways)                                                                                   |
+| Summary            | **Change** (seats)                           | Change how many seats                                                                                                    |
+| Ticket types       | `+` / `−` per type                           | Choose counts (limited by what is left and 10 per booking)                                                               |
+| Summary            | **Proceed**                                  | Goes to **Your details** (name, WhatsApp number)                                                                         |
+| Your details       | **Continue to payment**                      | Holds the seats for 15 min. If someone took a seat a moment earlier, you go back to the map with a message               |
+| Payment            | **Pay ₹…**                                   | Razorpay (test mode: a stand-in with **Pay** / **Simulate failure**). A failure shows the bank's reason                  |
+| Payment            | **Change seats**                             | Releases the hold (after checking no money arrived) and returns to the map                                               |
+| After paying       | Booking page `/b/:id`                        | _Confirming your payment_ until Razorpay confirms, then one ticket stub per person with its QR                           |
+| Ticket stub        | **Save QR**                                  | Downloads the QR as a PNG                                                                                                |
+| Header             | **For organisers**                           | Sign-in page; the panel lives at `/admin`                                                                                |
 
 ## Owner
 

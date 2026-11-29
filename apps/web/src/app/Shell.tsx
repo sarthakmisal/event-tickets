@@ -17,37 +17,37 @@ interface NavItem {
 
 const NAV: NavItem[] = [
   {
-    to: '/',
+    to: '/admin',
     label: 'Dashboard',
     short: 'Home',
     icon: 'home',
     roles: ['OWNER', 'ORGANISER'],
     end: true,
   },
-  { to: '/organisers', label: 'Organisers', short: 'Orgs', icon: 'store', roles: ['OWNER'] },
+  { to: '/admin/organisers', label: 'Organisers', short: 'Orgs', icon: 'store', roles: ['OWNER'] },
   {
-    to: '/events',
+    to: '/admin/events',
     label: 'Events',
     short: 'Events',
     icon: 'calendar',
     roles: ['OWNER', 'ORGANISER'],
   },
   {
-    to: '/gate',
+    to: '/admin/gate',
     label: 'Gate scan',
     short: 'Scan',
     icon: 'scan',
     roles: ['OWNER', 'ORGANISER', 'GATE_STAFF'],
   },
   {
-    to: '/team',
+    to: '/admin/team',
     label: 'Gate staff',
     short: 'Staff',
     icon: 'users',
     roles: ['OWNER', 'ORGANISER'],
   },
   {
-    to: '/messages',
+    to: '/admin/messages',
     label: 'WhatsApp',
     short: 'Chats',
     icon: 'chat',

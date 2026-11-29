@@ -12,6 +12,8 @@ import type {
   TicketViewDto,
   UserDto,
   WhatsAppStatusDto,
+  SeatMapDto,
+  MediaDto,
 } from '@et/shared';
 import { ApiError } from './types';
 import type { Api, MockPayment } from './types';
@@ -20,15 +22,16 @@ type ErrorBody = { error?: { code: string; message: string; field?: string } };
 
 async function request<T>(method: string, url: string, body?: unknown): Promise<T> {
   let res: Response;
+  const raw = body instanceof Blob;
   try {
     res = await fetch(url, {
       method,
       credentials: 'same-origin',
       headers: {
         'X-Requested-With': 'fetch',
-        ...(body !== undefined && { 'Content-Type': 'application/json' }),
+        ...(body !== undefined && { 'Content-Type': raw ? body.type : 'application/json' }),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : raw ? body : JSON.stringify(body),
     });
   } catch {
     throw new ApiError('NETWORK', 'Cannot reach the server. Check your connection.', undefined, 0);
@@ -49,6 +52,7 @@ async function request<T>(method: string, url: string, body?: unknown): Promise<
 const get = <T>(url: string) => request<T>('GET', url);
 const post = <T>(url: string, body: unknown = {}) => request<T>('POST', url, body);
 const patch = <T>(url: string, body: unknown) => request<T>('PATCH', url, body);
+const put = <T>(url: string, body: unknown) => request<T>('PUT', url, body);
 const token = (t: string) => `t=${encodeURIComponent(t)}`;
 
 export function createHttpApi(): Api {
@@ -82,6 +86,11 @@ export function createHttpApi(): Api {
       get: async (id) => (await get<{ event: EventDto }>(`/api/events/${id}`)).event,
       create: async (i) => (await post<{ event: EventDto }>('/api/events', i)).event,
       update: async (id, i) => (await patch<{ event: EventDto }>(`/api/events/${id}`, i)).event,
+      saveSeating: async (id, i) =>
+        (await put<{ event: EventDto }>(`/api/events/${id}/seating`, i)).event,
+    },
+    media: {
+      upload: async (file) => (await post<{ media: MediaDto }>('/api/media', file)).media,
     },
     bookings: {
       list: async (eventId) =>
@@ -125,8 +134,12 @@ export function createHttpApi(): Api {
       booking: (id, t) => get<PublicBookingDto>(`/api/public/bookings/${id}?${token(t)}`),
       confirm: (id, t, i) =>
         post<PublicBookingDto>(`/api/public/bookings/${id}/confirm?${token(t)}`, i),
+      seats: (id) => get<SeatMapDto>(`/api/public/events/${id}/seats`),
+      refresh: (id, t) => post<PublicBookingDto>(`/api/public/bookings/${id}/refresh?${token(t)}`),
+      cancel: (id, t) => post<PublicBookingDto>(`/api/public/bookings/${id}/cancel?${token(t)}`),
       ticket: (code) => get<TicketViewDto>(`/api/public/tickets/${encodeURIComponent(code)}`),
-      mockPay: (orderId) => post<MockPayment>('/api/public/dev/mock-pay', { orderId }),
+      mockPay: (orderId, outcome = 'captured') =>
+        post<MockPayment>('/api/public/dev/mock-pay', { orderId, outcome }),
     },
   };
 }

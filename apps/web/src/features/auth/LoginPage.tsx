@@ -14,7 +14,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  if (user) return <Navigate to={user.role === 'GATE_STAFF' ? '/gate' : '/'} replace />;
+  if (user) return <Navigate to={user.role === 'GATE_STAFF' ? '/admin/gate' : '/admin'} replace />;
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -22,7 +22,7 @@ export function LoginPage() {
     setError('');
     try {
       const next = await login(id, password);
-      navigate(next.role === 'GATE_STAFF' ? '/gate' : '/', { replace: true });
+      navigate(next.role === 'GATE_STAFF' ? '/admin/gate' : '/admin', { replace: true });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -62,7 +62,7 @@ export function LoginPage() {
         <Button variant="primary" busy={busy} type="submit" disabled={!id || !password}>
           Sign in
         </Button>
-        <Link className="link" to="/e">
+        <Link className="link" to="/">
           Looking to buy tickets? Browse events →
         </Link>
       </form>

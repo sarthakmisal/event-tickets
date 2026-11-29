@@ -49,7 +49,7 @@ export function EventsPage() {
                 {events.data.map((e) => (
                   <tr key={e.id}>
                     <td className="full">
-                      <Link className="ev-name" to={`/events/${e.id}`}>
+                      <Link className="ev-name" to={`/admin/events/${e.id}`}>
                         {e.title}
                       </Link>
                       <span className="cell-sub">
@@ -92,7 +92,7 @@ export function EventsPage() {
           onSubmit={async (input) => {
             const created = await api.events.create(input);
             toast('Draft created — publish it when ready');
-            navigate(`/events/${created.id}`);
+            navigate(`/admin/events/${created.id}`);
           }}
         />
       )}

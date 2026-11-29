@@ -50,7 +50,7 @@ export function DashboardPage() {
       {d?.pendingMessages ? (
         <div className="banner">
           <Icon name="chat" /> {d.pendingMessages} WhatsApp message(s) not delivered yet.{' '}
-          <Link to="/messages">Review</Link>
+          <Link to="/admin/messages">Review</Link>
         </div>
       ) : null}
       <LoadState loading={summary.loading} error={summary.error} onRetry={summary.reload} />
@@ -100,7 +100,7 @@ export function DashboardPage() {
         <div className="card">
           <div className="card-head">
             <h2>Events</h2>
-            <Link className="link" to="/events">
+            <Link className="link" to="/admin/events">
               View all →
             </Link>
           </div>
@@ -118,7 +118,7 @@ export function DashboardPage() {
                 {events.data?.slice(0, 5).map((e) => (
                   <tr key={e.id}>
                     <td className="full">
-                      <Link className="ev-name" to={`/events/${e.id}`}>
+                      <Link className="ev-name" to={`/admin/events/${e.id}`}>
                         {e.title}
                       </Link>
                       <span className="cell-sub">{e.organiserName}</span>

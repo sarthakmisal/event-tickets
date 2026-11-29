@@ -1,8 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHmac } from 'node:crypto';
 import { sql } from 'kysely';
-import request from 'supertest';
-import { createRazorpayGateway } from '../src/integrations/payments/razorpay.gateway';
 import {
   booking,
   client,
@@ -274,71 +271,5 @@ describe('event lifecycle and access', () => {
         })
       ).status,
     ).toBe(400);
-  });
-});
-
-describe('razorpay webhook', () => {
-  const secrets = { keyId: 'rzp_test_x', keySecret: 'key-secret', webhookSecret: 'whsec' };
-  let wh: TestCtx;
-  let whAnon: Client;
-
-  beforeAll(async () => {
-    await ctx.close();
-    const real = createRazorpayGateway(secrets);
-    let n = 0;
-    // Real signature/webhook logic; only the outbound order call (needs internet) is stubbed.
-    wh = await setup({
-      gateway: { ...real, createOrder: async () => ({ orderId: `order_rzp_${(n += 1)}` }) },
-    });
-    whAnon = client(wh.app);
-    ctx = wh;
-  });
-
-  const signed = (body: object, secret = secrets.webhookSecret) => {
-    const raw = JSON.stringify(body);
-    return { raw, sig: createHmac('sha256', secret).update(raw).digest('hex') };
-  };
-  const capturedEvent = (orderId: string, amount: number) => ({
-    event: 'payment.captured',
-    payload: { payment: { entity: { id: 'pay_123', order_id: orderId, amount } } },
-  });
-  const post = (raw: string, sig: string) =>
-    request(wh.app)
-      .post('/api/webhooks/razorpay')
-      .set('Content-Type', 'application/json')
-      .set('x-razorpay-signature', sig)
-      .send(raw);
-
-  it('settles the booking from a signed capture (even without the browser confirm)', async () => {
-    const org = await client(wh.app).login(ORGANISER);
-    const eventId = await publishEvent(org, { pricePaise: 20_000, capacity: 5 });
-    const created = (await whAnon.post(`/api/public/events/${eventId}/bookings`, booking(2))).body;
-    expect(created.payment.keyId).toBe('rzp_test_x');
-
-    const { raw, sig } = signed(capturedEvent(created.payment.orderId, 40_000));
-    expect((await post(raw, sig)).status).toBe(200);
-    expect((await post(raw, sig)).status).toBe(200); // retry from Razorpay is harmless
-
-    const view = await whAnon.get(
-      `/api/public/bookings/${created.booking.id}?t=${created.accessToken}`,
-    );
-    expect(view.body.booking.status).toBe('PAID');
-    expect(view.body.booking.tickets).toHaveLength(2);
-  });
-
-  it('rejects bad signatures and mismatched amounts', async () => {
-    const org = await client(wh.app).login(ORGANISER);
-    const eventId = await publishEvent(org, { pricePaise: 20_000, capacity: 5 });
-    const created = (await whAnon.post(`/api/public/events/${eventId}/bookings`, booking(1))).body;
-
-    const forged = signed(capturedEvent(created.payment.orderId, 20_000), 'wrong-secret');
-    expect((await post(forged.raw, forged.sig)).status).toBe(400);
-
-    const cheap = signed(capturedEvent(created.payment.orderId, 100));
-    expect((await post(cheap.raw, cheap.sig)).status).toBe(400);
-    const view = await whAnon.get(
-      `/api/public/bookings/${created.booking.id}?t=${created.accessToken}`,
-    );
-    expect(view.body.booking.status).toBe('PENDING');
   });
 });

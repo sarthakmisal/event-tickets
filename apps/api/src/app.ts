@@ -5,6 +5,7 @@ import type { Express } from 'express';
 import type { Env } from './config/env';
 import type { Db } from './db/schema';
 import { createMockGateway } from './integrations/payments/mock.gateway';
+import type { MockGateway } from './integrations/payments/mock.gateway';
 import { createRazorpayGateway } from './integrations/payments/razorpay.gateway';
 import type { PaymentGateway } from './integrations/payments/gateway';
 import { createWhatsAppProvider } from './integrations/whatsapp';
@@ -23,6 +24,7 @@ import { createAuthService } from './modules/auth/auth.service';
 import { createBookingsRouter } from './modules/bookings/bookings.controller';
 import { createBookingsService } from './modules/bookings/bookings.service';
 import { createFulfilmentService } from './modules/bookings/fulfilment.service';
+import { createPaymentsService } from './modules/payments/payments.service';
 import { createDashboardRouter } from './modules/dashboard/dashboard.controller';
 import { createDashboardService } from './modules/dashboard/dashboard.service';
 import { createEventsRouter } from './modules/events/events.controller';
@@ -35,6 +37,7 @@ import { createOrganisersRouter } from './modules/organisers/organisers.controll
 import { createOrganisersService } from './modules/organisers/organisers.service';
 import { createWebhooksRouter } from './modules/payments/webhooks.controller';
 import { createPublicRouter } from './modules/public/public.controller';
+import { createMediaRouter } from './modules/media/media.controller';
 import { createTicketsService } from './modules/tickets/tickets.service';
 import { createStaffRouter } from './modules/users/staff.controller';
 import { createStaffService } from './modules/users/staff.service';
@@ -65,6 +68,8 @@ export interface BuiltApp {
   jobs: Job[];
   /** Linked-number manager when WHATSAPP_PROVIDER=qr (main.ts resumes saved sessions and stops them). */
   whatsappQr: QrWhatsApp | null;
+  /** The payment gateway in use (tests drive the mock one directly). */
+  gateway: PaymentGateway;
 }
 
 /** Composition root: wires repositories -> services -> controllers. No business logic here. */
@@ -77,8 +82,7 @@ export function buildApp({
   ...overrides
 }: AppDeps): BuiltApp {
   const isProd = env.NODE_ENV === 'production';
-  const mock = createMockGateway(env.APP_SECRET);
-  const gateway =
+  const gateway: PaymentGateway =
     overrides.gateway ??
     (env.PAYMENT_PROVIDER === 'razorpay'
       ? createRazorpayGateway({
@@ -86,7 +90,9 @@ export function buildApp({
           keySecret: env.RAZORPAY_KEY_SECRET ?? '',
           webhookSecret: env.RAZORPAY_WEBHOOK_SECRET ?? '',
         })
-      : mock);
+      : createMockGateway(env.APP_SECRET));
+  const mock =
+    gateway.name === 'mock' && 'simulatePayment' in gateway ? (gateway as MockGateway) : null;
   const whatsappQr =
     env.WHATSAPP_PROVIDER === 'qr' && !overrides.whatsapp
       ? createQrWhatsApp({
@@ -103,10 +109,11 @@ export function buildApp({
     secret: env.APP_SECRET,
     bcryptCost: env.BCRYPT_COST,
   });
-  const fulfilment = createFulfilmentService(db, clock, env.PUBLIC_WEB_URL, log);
-  const bookings = createBookingsService(db, gateway, fulfilment, clock);
+  const fulfilment = createFulfilmentService(clock, env.PUBLIC_WEB_URL);
+  const payments = createPaymentsService({ db, gateway, fulfilment, clock, log });
+  const bookings = createBookingsService(db, gateway, fulfilment, payments, clock);
   const events = createEventsService(db, clock);
-  const messaging = createMessagingService(db, whatsapp, clock, log);
+  const messaging = createMessagingService(db, whatsapp, clock, log, env.PUBLIC_WEB_URL);
   const limitRequests = env.NODE_ENV !== 'test';
 
   const app = express();
@@ -121,7 +128,7 @@ export function buildApp({
           'script-src': ["'self'", 'https://checkout.razorpay.com'],
           'frame-src': ['https://api.razorpay.com', 'https://checkout.razorpay.com'],
           'connect-src': ["'self'", 'https://api.razorpay.com', 'https://lumberjack.razorpay.com'],
-          'img-src': ["'self'", 'data:', 'https://*.razorpay.com'],
+          'img-src': ["'self'", 'data:', 'blob:', 'https://*.razorpay.com'],
           'form-action': ["'self'", 'https://api.razorpay.com'],
           // Only force https when the public site is https (it breaks plain-http localhost).
           'upgrade-insecure-requests': env.PUBLIC_WEB_URL.startsWith('https:') ? [] : null,
@@ -132,7 +139,14 @@ export function buildApp({
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
   // Webhooks first: they need the raw body and carry their own signature auth (no CSRF header).
-  app.use('/api/webhooks', createWebhooksRouter(gateway, fulfilment));
+  app.use('/api/webhooks', createWebhooksRouter(payments));
+
+  // Posters: raw image uploads (own size limit), public cached reads.
+  app.use(
+    '/api/media',
+    cookieParser(),
+    createMediaRouter(db, [requireCsrfHeader, authenticate(auth)]),
+  );
 
   app.use('/api', express.json({ limit: '100kb' }), cookieParser(), requireCsrfHeader);
   app.use(
@@ -144,8 +158,8 @@ export function buildApp({
     createPublicRouter({
       events,
       bookings,
-      tickets: createTicketsService(db),
-      mockPay: gateway.name === 'mock' && !isProd ? mock.simulatePayment : undefined,
+      tickets: createTicketsService(db, env.PUBLIC_WEB_URL),
+      mockPay: mock && !isProd ? mock.simulatePayment : undefined,
       limitRequests,
     }),
   );
@@ -168,7 +182,10 @@ export function buildApp({
 
   const jobs: Job[] = [
     { name: 'expire-holds', everyMs: 60_000, run: () => bookings.expireStaleHolds() },
+    // Recovers payments whose webhook or browser confirmation never arrived.
+    { name: 'reconcile-payments', everyMs: 30_000, run: () => payments.reconcileDue() },
+    { name: 'refunds', everyMs: 60_000, run: () => payments.processRefunds() },
     { name: 'whatsapp-outbox', everyMs: 10_000, run: () => messaging.processDue() },
   ];
-  return { app, jobs, whatsappQr };
+  return { app, jobs, whatsappQr, gateway };
 }

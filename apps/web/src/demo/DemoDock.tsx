@@ -21,7 +21,7 @@ export function DemoDock() {
   async function as(loginId: string, role: string) {
     if (user) await logout();
     await login(loginId, DEMO_PASSWORD);
-    navigate(role === 'GATE_STAFF' ? '/gate' : '/');
+    navigate(role === 'GATE_STAFF' ? '/admin/gate' : '/admin');
   }
 
   return (
@@ -48,7 +48,7 @@ export function DemoDock() {
               onClick={() => {
                 const id = demo?.publicEventId();
                 void (user ? logout() : Promise.resolve()).then(() =>
-                  navigate(id ? `/e/${id}` : '/e'),
+                  navigate(id ? `/e/${id}` : '/'),
                 );
               }}
             >

@@ -6,7 +6,9 @@ import type {
 
 /** A WhatsApp client that never touches the network; tests drive it by calling emit(). */
 export class FakeSocket implements WaSocket {
-  sent: { jid: string; text: string }[] = [];
+  sent: { jid: string; text: string; image?: Buffer }[] = [];
+  /** Fail sends after this many succeeded (null = never). */
+  failAfter: number | null = null;
   onWhatsApp = true;
   loggedOut = false;
   closed = false;
@@ -22,7 +24,17 @@ export class FakeSocket implements WaSocket {
     return this.onWhatsApp ? `${phoneDigits}@s.whatsapp.net` : null;
   }
   async sendText(jid: string, text: string): Promise<void> {
+    this.check();
     this.sent.push({ jid, text });
+  }
+  async sendImage(jid: string, image: Buffer, caption: string): Promise<void> {
+    this.check();
+    this.sent.push({ jid, text: caption, image });
+  }
+  private check() {
+    if (this.failAfter !== null && this.sent.length >= this.failAfter) {
+      throw new Error('connection dropped mid-send');
+    }
   }
   async logout(): Promise<void> {
     this.loggedOut = true;

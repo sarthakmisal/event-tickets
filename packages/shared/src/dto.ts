@@ -1,13 +1,18 @@
 import type {
   BookingStatus,
+  EventCategory,
   EventStatus,
+  SeatingMode,
   MessageStatus,
   PaymentProviderName,
+  PaymentStatus,
+  RefundStatus,
   Role,
   ScanMode,
   TicketState,
 } from './constants';
 import type { ScanRejection } from './ticket';
+import type { SeatLayout } from './seating';
 
 /** Dates travel as ISO-8601 strings. */
 export type IsoDate = string;
@@ -34,7 +39,36 @@ export interface OrganiserDto {
   createdAt: IsoDate;
 }
 
-export interface EventDto {
+/** A ticket type ("Gold", "Balcony", "Early bird") with its live availability. */
+export interface TierDto {
+  id: string;
+  name: string;
+  pricePaise: number;
+  color: string;
+  /** GENERAL seating: tickets of this type in total; SEATED: sellable seats of this type. */
+  capacity: number;
+  sold: number;
+  held: number;
+  remaining: number;
+}
+
+/** Presentation fields shared by the panel and the public site. */
+export interface EventDetailsDto {
+  category: EventCategory;
+  language: string;
+  city: string;
+  durationMinutes: number | null;
+  ageLimit: string;
+  posterId: string | null;
+  bannerId: string | null;
+  /** Ready-to-use image URLs (null when not uploaded). */
+  posterUrl: string | null;
+  bannerUrl: string | null;
+  featured: boolean;
+  seatingMode: SeatingMode;
+}
+
+export interface EventDto extends EventDetailsDto {
   id: string;
   organiserId: string;
   organiserName: string;
@@ -43,6 +77,7 @@ export interface EventDto {
   venue: string;
   startsAt: IsoDate;
   endsAt: IsoDate | null;
+  /** Lowest ticket price ("from ₹…"). */
   pricePaise: number;
   capacity: number;
   status: EventStatus;
@@ -51,6 +86,18 @@ export interface EventDto {
   held: number;
   remaining: number;
   inside: number;
+  tiers: TierDto[];
+  seatLayout: SeatLayout | null;
+}
+
+/** Live seat availability for the seat map (polled while choosing). */
+export interface SeatMapDto {
+  layout: SeatLayout;
+  tiers: TierDto[];
+  /** Paid seats. */
+  sold: string[];
+  /** Seats held by someone who is paying right now (may free up). */
+  held: string[];
 }
 
 export interface TicketDto {
@@ -58,6 +105,28 @@ export interface TicketDto {
   code: string;
   attendeeName: string;
   state: TicketState;
+  tierName: string | null;
+  /** "Balcony · F-10" for seated events. */
+  seatLabel: string | null;
+}
+
+/** One ticket in a booking (also before payment, when no ticket exists yet). */
+export interface BookingItemDto {
+  tierName: string;
+  seatLabel: string | null;
+  pricePaise: number;
+}
+
+/** Where the money for a booking stands, as last confirmed with the payment provider. */
+export interface BookingPaymentDto {
+  status: PaymentStatus;
+  /** upi / card / netbanking / wallet, once known. */
+  method: string | null;
+  /** Why the last attempt failed (provider's words), if it did. */
+  failureReason: string | null;
+  failedAttempts: number;
+  refundStatus: RefundStatus;
+  refundedAt: IsoDate | null;
 }
 
 export interface BookingDto {
@@ -72,14 +141,20 @@ export interface BookingDto {
   organiserSharePaise: number;
   status: BookingStatus;
   needsRefund: boolean;
+  /** null for free bookings. */
+  payment: BookingPaymentDto | null;
   holdExpiresAt: IsoDate | null;
   paidAt: IsoDate | null;
   createdAt: IsoDate;
+  items: BookingItemDto[];
   tickets: TicketDto[];
 }
 
 export interface MessageDto {
   id: string;
+  /** Text + ticket images: how many pieces, and how many are delivered. */
+  parts: number;
+  partsSent: number;
   bookingId: string | null;
   toPhone: string;
   body: string;
@@ -115,6 +190,9 @@ export interface ScanResultDto {
   message: string;
   attendeeName: string | null;
   eventTitle: string | null;
+  /** Shown big on the gate screen so staff can point people to the right block. */
+  ticketType: string | null;
+  seatLabel: string | null;
   inside: number | null;
 }
 
@@ -142,18 +220,20 @@ export interface DashboardDto {
   pendingMessages: number;
 }
 
-export interface PublicEventDto {
+export interface PublicEventDto extends EventDetailsDto {
   id: string;
   title: string;
   description: string;
   venue: string;
   startsAt: IsoDate;
   endsAt: IsoDate | null;
+  /** Lowest ticket price ("from ₹…"). */
   pricePaise: number;
   remaining: number;
   maxPerBooking: number;
   organiserName: string;
   open: boolean;
+  tiers: TierDto[];
 }
 
 export interface PaymentIntentDto {
@@ -181,4 +261,10 @@ export interface TicketViewDto {
   eventTitle: string;
   venue: string;
   startsAt: IsoDate;
+  posterUrl: string | null;
+}
+
+export interface MediaDto {
+  id: string;
+  url: string;
 }

@@ -26,9 +26,33 @@ if (production) {
     env,
   });
   if (migrate.status !== 0) process.exit(migrate.status ?? 1);
-  const server = spawn(process.execPath, node('apps/api/dist/main.js'), { stdio: 'inherit', env });
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => server.kill(signal));
-  server.on('exit', (code) => process.exit(code ?? 0));
+  // Supervisor: if the API ever crashes, start it again (at most 5 times in 5 minutes, then give up so
+  // the host's own restart policy and alerts take over).
+  let server;
+  let stopping = false;
+  const crashes = [];
+  const run = () => {
+    server = spawn(process.execPath, node('apps/api/dist/main.js'), { stdio: 'inherit', env });
+    server.on('exit', (code) => {
+      if (stopping || code === 0) process.exit(code ?? 0);
+      const now = Date.now();
+      crashes.push(now);
+      while (crashes.length && now - crashes[0] > 5 * 60_000) crashes.shift();
+      if (crashes.length > 5) {
+        console.error('API keeps crashing; giving up.');
+        process.exit(code ?? 1);
+      }
+      console.error(`API exited with code ${code}; restarting in 3s`);
+      setTimeout(run, 3_000);
+    });
+  };
+  run();
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => {
+      stopping = true;
+      server.kill(signal);
+    });
+  }
 } else {
   // Keep the database in step with the code (already-applied migrations are skipped).
   const migrate = spawnSync('npm run db:migrate', { stdio: 'inherit', shell: true });

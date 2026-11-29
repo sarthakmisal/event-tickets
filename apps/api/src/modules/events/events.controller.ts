@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createEventSchema, updateEventSchema } from '@et/shared';
+import { createEventSchema, updateEventSchema, updateSeatingSchema } from '@et/shared';
 import { idParam, parseBody } from '../../shared/http';
 import { actorOf, requireRole } from '../auth/auth.middleware';
 import type { EventsService } from './events.service';
@@ -26,6 +26,15 @@ export function createEventsRouter(service: EventsService) {
       actorOf(req),
       idParam(req),
       parseBody(updateEventSchema, req.body),
+    );
+    res.json({ event });
+  });
+
+  router.put('/:id/seating', async (req, res) => {
+    const event = await service.updateSeating(
+      actorOf(req),
+      idParam(req),
+      parseBody(updateSeatingSchema, req.body),
     );
     res.json({ event });
   });

@@ -4,7 +4,8 @@ import type { Executor, MessagesTable } from '../../db/schema';
 
 export type MessageRow = Selectable<MessagesTable>;
 
-const STUCK_AFTER_MS = 5 * 60_000;
+/** A claimed message with ten ticket images at a 5–9 s gap needs ~2 min; anything longer is stuck. */
+const STUCK_AFTER_MS = 10 * 60_000;
 
 export const messagesRepository = (db: Executor) => ({
   /** Idempotent per (booking, template): a re-confirmed booking never sends twice. */
@@ -80,11 +81,22 @@ export const messagesRepository = (db: Executor) => ({
       .execute();
   },
 
+  async markPartSent(id: string, partsSent: number): Promise<void> {
+    await db.updateTable('messages').set({ parts_sent: partsSent }).where('id', '=', id).execute();
+  },
+
   /** Puts a FAILED message back in the queue (manual resend). Returns false if not resendable. */
   async requeue(id: string, now: Date): Promise<boolean> {
     const result = await db
       .updateTable('messages')
-      .set({ status: 'QUEUED', attempts: 0, next_attempt_at: now, last_error: null })
+      // A resend of a delivered message sends everything again; a failed one continues where it stopped.
+      .set((eb) => ({
+        status: 'QUEUED',
+        attempts: 0,
+        next_attempt_at: now,
+        last_error: null,
+        parts_sent: eb.case().when('status', '=', 'SENT').then(0).else(eb.ref('parts_sent')).end(),
+      }))
       .where('id', '=', id)
       .where('status', 'in', ['FAILED', 'SENT'])
       .executeTakeFirst();

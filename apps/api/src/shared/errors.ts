@@ -5,6 +5,7 @@ export type ErrorCode =
   | 'NOT_FOUND'
   | 'CONFLICT'
   | 'SOLD_OUT'
+  | 'SEAT_TAKEN'
   | 'RATE_LIMITED'
   | 'PAYMENT_FAILED'
   | 'UPSTREAM'

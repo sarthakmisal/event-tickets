@@ -19,6 +19,7 @@ export interface WaSocket {
   /** Resolves the chat id for a number, or null when the number is not on WhatsApp. */
   resolve(phoneDigits: string): Promise<string | null>;
   sendText(jid: string, text: string): Promise<void>;
+  sendImage(jid: string, png: Buffer, caption: string): Promise<void>;
   logout(): Promise<void>;
   close(): void;
 }

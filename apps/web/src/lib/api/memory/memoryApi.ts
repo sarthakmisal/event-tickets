@@ -1,6 +1,6 @@
 import type { ZodTypeAny, z } from 'zod';
 import {
-  bookingTotal,
+  auditoriumLayout,
   confirmPaymentSchema,
   createBookingSchema,
   createEventSchema,
@@ -19,17 +19,28 @@ import {
   renderTemplate,
   scanSchema,
   SCAN_REJECTION_MESSAGES,
+  layoutProblems,
+  requestedCount,
+  seatLabel,
   seatsRemaining,
+  sellableSeats,
   splitCommission,
+  TIER_COLORS,
   updateEventSchema,
   updateOrganiserSchema,
+  updateSeatingSchema,
 } from '@et/shared';
 import type {
   BookingDto,
+  BookingPaymentDto,
   BookingStatus,
   DashboardDto,
+  EventCategory,
   EventDto,
   EventStatus,
+  SeatingMode,
+  SeatLayout,
+  TierDto,
   MessageDto,
   MessageStatus,
   OrganiserDto,
@@ -82,6 +93,31 @@ interface Ev {
   capacity: number;
   status: EventStatus;
   commissionBps: number;
+  category: EventCategory;
+  language: string;
+  city: string;
+  durationMinutes: number | null;
+  ageLimit: string;
+  posterId: string | null;
+  bannerId: string | null;
+  featured: boolean;
+  seatingMode: SeatingMode;
+  seatLayout: SeatLayout | null;
+  tiers: Tier[];
+}
+interface Tier {
+  id: string;
+  name: string;
+  pricePaise: number;
+  color: string;
+  capacity: number | null;
+}
+interface Line {
+  tierId: string;
+  tierName: string;
+  seatKey: string | null;
+  seatLabel: string | null;
+  pricePaise: number;
 }
 interface Bk {
   id: string;
@@ -99,6 +135,7 @@ interface Bk {
   needsRefund: boolean;
   paidAt: Date | null;
   createdAt: Date;
+  lines: Line[];
 }
 interface Tk {
   id: string;
@@ -107,6 +144,8 @@ interface Tk {
   code: string;
   attendeeName: string;
   state: TicketState;
+  tierName: string;
+  seatLabel: string | null;
 }
 interface Msg {
   id: string;
@@ -119,6 +158,7 @@ interface Msg {
   lastError: string | null;
   createdAt: Date;
   sentAt: Date | null;
+  parts: number;
 }
 interface Scan {
   id: string;
@@ -136,6 +176,11 @@ interface Pay {
   bookingId: string;
   amountPaise: number;
   captured: boolean;
+  status: BookingPaymentDto['status'];
+  failureReason: string | null;
+  failedAttempts: number;
+  refundStatus: BookingPaymentDto['refundStatus'];
+  refundedAt: Date | null;
 }
 
 export interface Persona {
@@ -272,34 +317,118 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       active: true,
     },
   );
-  const live: Ev = {
-    id: uid(),
-    organiserId: org.id,
-    title: 'Navratri Garba Night',
-    description: 'Live dhol, food stalls and a full night of garba.',
-    venue: 'Shaniwar Wada Grounds, Pune',
-    startsAt: new Date(Date.now() + 7 * DAY),
-    endsAt: new Date(Date.now() + 7 * DAY + 6 * 3_600_000),
-    pricePaise: 49_900,
-    capacity: 200,
-    status: 'PUBLISHED',
-    commissionBps: org.commissionBps,
+  /** Demo images are object URLs held in memory. */
+  const media = new Map<string, string>();
+  const makeEvent = (
+    fields: Partial<Ev> & Pick<Ev, 'title' | 'venue' | 'category'>,
+    tiers: { name: string; rupees: number; capacity?: number }[],
+    layout?: (ids: string[]) => SeatLayout,
+    inDays = 7,
+    hour = 19,
+  ): Ev => {
+    const ts: Tier[] = tiers.map((t, i) => ({
+      id: uid(),
+      name: t.name,
+      pricePaise: t.rupees * 100,
+      color: TIER_COLORS[i % TIER_COLORS.length]!,
+      capacity: layout ? null : (t.capacity ?? 0),
+    }));
+    const seatLayout = layout ? layout(ts.map((t) => t.id)) : null;
+    const start = new Date(Date.now() + inDays * DAY);
+    start.setUTCHours(0, hour * 60 + (hour === 18 ? 30 : 0) - 330, 0, 0);
+    const e: Ev = {
+      id: uid(),
+      organiserId: org.id,
+      description: '',
+      startsAt: start,
+      endsAt: new Date(start.getTime() + (fields.durationMinutes ?? 180) * 60_000),
+      pricePaise: Math.min(...ts.map((t) => t.pricePaise)),
+      capacity: seatLayout
+        ? sellableSeats(seatLayout).size
+        : ts.reduce((n, t) => n + (t.capacity ?? 0), 0),
+      status: 'PUBLISHED',
+      commissionBps: org.commissionBps,
+      language: '',
+      city: 'Pune',
+      durationMinutes: 180,
+      ageLimit: '5+',
+      posterId: null,
+      bannerId: null,
+      featured: false,
+      seatingMode: seatLayout ? 'SEATED' : 'GENERAL',
+      seatLayout,
+      tiers: ts,
+      ...fields,
+    };
+    events.push(e);
+    return e;
   };
-  events.push(live, {
-    id: uid(),
-    organiserId: org.id,
-    title: 'Open Mic Evening (draft)',
-    description: '',
-    venue: 'Cafe Roots, Pune',
-    startsAt: new Date(Date.now() + 14 * DAY),
-    endsAt: null,
-    pricePaise: 0,
-    capacity: 50,
-    status: 'DRAFT',
-    commissionBps: org.commissionBps,
-  });
+  makeEvent(
+    {
+      title: 'Lokdhara — A Night of Marathi Folk',
+      description:
+        'Powada, lavani, gondhal and bharud on one stage: forty artists carry Maharashtra’s folk traditions from village squares into the auditorium.',
+      venue: 'Balgandharva Rangmandir, Shivajinagar',
+      category: 'Music',
+      language: 'Marathi',
+      featured: true,
+    },
+    [
+      { name: 'Platinum', rupees: 1500 },
+      { name: 'Gold', rupees: 1000 },
+      { name: 'Silver', rupees: 600 },
+      { name: 'Balcony', rupees: 400 },
+    ],
+    auditoriumLayout,
+    9,
+    18,
+  );
+  const live = makeEvent(
+    {
+      title: 'Navratri Garba Night',
+      description: 'Live dhol, food stalls and a full night of garba.',
+      venue: 'Shaniwar Wada Grounds',
+      category: 'Festival',
+      language: 'Gujarati, Hindi',
+      durationMinutes: 300,
+      ageLimit: 'All ages',
+      featured: true,
+    },
+    [
+      { name: 'Early Bird', rupees: 399, capacity: 100 },
+      { name: 'Regular', rupees: 599, capacity: 300 },
+      { name: 'VIP Lounge', rupees: 1499, capacity: 40 },
+    ],
+  );
+  makeEvent(
+    {
+      title: 'Stand-up Saturday: Pune Edition',
+      description: 'Five of Pune’s sharpest comics, ninety minutes, zero filter.',
+      venue: 'The Box, Erandwane',
+      category: 'Comedy',
+      language: 'Hindi, English',
+      durationMinutes: 90,
+      ageLimit: '16+',
+    },
+    [{ name: 'Entry', rupees: 349, capacity: 120 }],
+    undefined,
+    5,
+    20,
+  );
+  makeEvent(
+    {
+      title: 'Open Mic Evening (draft)',
+      venue: 'Cafe Roots',
+      category: 'Comedy',
+      status: 'DRAFT',
+    },
+    [{ name: 'Free entry', rupees: 0, capacity: 50 }],
+    undefined,
+    14,
+  );
   {
-    const amount = live.pricePaise * 2;
+    const tier = live.tiers[1]!;
+    const amount = tier.pricePaise * 2;
     const split = splitCommission(amount, live.commissionBps);
     const id = uid();
     bookings.push({
@@ -318,6 +447,13 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       needsRefund: false,
       paidAt: now(),
       createdAt: now(),
+      lines: [0, 1].map(() => ({
+        tierId: tier.id,
+        tierName: tier.name,
+        seatKey: null,
+        seatLabel: null,
+        pricePaise: tier.pricePaise,
+      })),
     });
     for (const name of ['Asha Patil', 'Rohan Patil'])
       tickets.push({
@@ -327,6 +463,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         code: generateTicketCode(randomInt),
         attendeeName: name,
         state: 'ISSUED',
+        tierName: tier.name,
+        seatLabel: null,
       });
   }
 
@@ -368,9 +506,70 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
   };
   const orgOf = (e: Ev) => byId(orgs, e.organiserId, 'Organiser');
 
+  /** Live bookings (paid, or holding) of an event, optionally ignoring one. */
+  const liveBookings = (e: Ev, except?: string) => {
+    const t = now();
+    return bookings.filter(
+      (b) =>
+        b.eventId === e.id &&
+        b.id !== except &&
+        (b.status === 'PAID' ||
+          (b.status === 'PENDING' && b.holdExpiresAt !== null && b.holdExpiresAt > t)),
+    );
+  };
+  const takenSeats = (e: Ev, except?: string) => {
+    const sold: string[] = [];
+    const held: string[] = [];
+    for (const b of liveBookings(e, except))
+      for (const l of b.lines) if (l.seatKey) (b.status === 'PAID' ? sold : held).push(l.seatKey);
+    return { sold, held };
+  };
+  const tierDtos = (e: Ev): TierDto[] => {
+    const seats = new Map<string, number>();
+    if (e.seatingMode === 'SEATED' && e.seatLayout)
+      for (const seat of sellableSeats(e.seatLayout).values())
+        seats.set(seat.tierId, (seats.get(seat.tierId) ?? 0) + 1);
+    const live = liveBookings(e);
+    return e.tiers.map((t) => {
+      const count = (paid: boolean) =>
+        live
+          .filter((b) => (b.status === 'PAID') === paid)
+          .reduce((n, b) => n + b.lines.filter((l) => l.tierId === t.id).length, 0);
+      const capacity = e.seatingMode === 'SEATED' ? (seats.get(t.id) ?? 0) : (t.capacity ?? 0);
+      const sold = count(true);
+      const held = count(false);
+      return {
+        id: t.id,
+        name: t.name,
+        pricePaise: t.pricePaise,
+        color: t.color,
+        capacity,
+        sold,
+        held,
+        remaining: seatsRemaining(capacity, sold, held),
+      };
+    });
+  };
+  const details = (e: Ev) => ({
+    category: e.category,
+    language: e.language,
+    city: e.city,
+    durationMinutes: e.durationMinutes,
+    ageLimit: e.ageLimit,
+    posterId: e.posterId,
+    bannerId: e.bannerId,
+    posterUrl: e.posterId ? (media.get(e.posterId) ?? null) : null,
+    bannerUrl: e.bannerId ? (media.get(e.bannerId) ?? null) : null,
+    featured: e.featured,
+    seatingMode: e.seatingMode,
+  });
+
   const eventDto = (e: Ev): EventDto => {
     const c = counts(e);
     return {
+      ...details(e),
+      tiers: tierDtos(e),
+      seatLayout: e.seatLayout,
       id: e.id,
       organiserId: e.organiserId,
       organiserName: orgOf(e).name,
@@ -388,8 +587,10 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     };
   };
   const publicEventDto = (e: Ev): PublicEventDto => {
-    const c = counts(e);
+    const tiers = tierDtos(e);
     return {
+      ...details(e),
+      tiers: tiers.map((t) => ({ ...t, sold: 0, held: 0 })),
       id: e.id,
       title: e.title,
       description: e.description,
@@ -397,11 +598,24 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       startsAt: e.startsAt.toISOString(),
       endsAt: e.endsAt?.toISOString() ?? null,
       pricePaise: e.pricePaise,
-      remaining: seatsRemaining(e.capacity, c.sold, c.held),
+      remaining: tiers.reduce((n, t) => n + t.remaining, 0),
       maxPerBooking: MAX_TICKETS_PER_BOOKING,
       organiserName: orgOf(e).name,
       open: isEventOpen(e.status, e.startsAt, e.endsAt, now()),
     };
+  };
+  const paymentDto = (bookingId: string): BookingPaymentDto | null => {
+    const p = payments.find((x) => x.bookingId === bookingId);
+    return p
+      ? {
+          status: p.status,
+          method: p.captured ? 'upi' : null,
+          failureReason: p.failureReason,
+          failedAttempts: p.failedAttempts,
+          refundStatus: p.refundStatus,
+          refundedAt: p.refundedAt?.toISOString() ?? null,
+        }
+      : null;
   };
   const bookingDto = (b: Bk): BookingDto => ({
     id: b.id,
@@ -415,12 +629,24 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     organiserSharePaise: b.organiserSharePaise,
     status: b.status,
     needsRefund: b.needsRefund,
+    payment: paymentDto(b.id),
     holdExpiresAt: b.holdExpiresAt?.toISOString() ?? null,
     paidAt: b.paidAt?.toISOString() ?? null,
     createdAt: b.createdAt.toISOString(),
-    tickets: tickets
-      .filter((t) => t.bookingId === b.id)
-      .map((t) => ({ id: t.id, code: t.code, attendeeName: t.attendeeName, state: t.state })),
+    items: b.lines.map((l) => ({
+      tierName: l.tierName,
+      seatLabel: l.seatLabel,
+      pricePaise: l.pricePaise,
+    })),
+    tickets: tickets.filter((t) => t.bookingId === b.id).map(ticketDto),
+  });
+  const ticketDto = (t: Tk) => ({
+    id: t.id,
+    code: t.code,
+    attendeeName: t.attendeeName,
+    state: t.state,
+    tierName: t.tierName,
+    seatLabel: t.seatLabel,
   });
   const userDto = (u: User): UserDto => ({
     id: u.id,
@@ -444,6 +670,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
   });
   const msgDto = (m: Msg): MessageDto => ({
     id: m.id,
+    parts: m.parts,
+    partsSent: m.status === 'SENT' ? m.parts : 0,
     bookingId: m.bookingId,
     toPhone: m.toPhone,
     body: m.body,
@@ -474,7 +702,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       platformFeePaise: split.platformFeePaise,
       organiserSharePaise: split.organiserSharePaise,
     });
-    for (let i = 0; i < b.quantity; i += 1) {
+    b.lines.forEach((line, i) => {
       const name =
         b.attendeeNames[i]?.trim() || (i === 0 ? b.customerName : `${b.customerName} +${i}`);
       tickets.push({
@@ -484,8 +712,10 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         code: generateTicketCode(randomInt),
         attendeeName: name,
         state: 'ISSUED',
+        tierName: line.tierName,
+        seatLabel: line.seatLabel,
       });
-    }
+    });
     if (!messages.some((m) => m.bookingId === b.id)) {
       messages.push({
         id: uid(),
@@ -497,10 +727,11 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         lastError: null,
         createdAt: now(),
         sentAt: null,
+        parts: Math.max(1, b.lines.length),
         body: renderTemplate(MESSAGE_TEMPLATES.BOOKING_CONFIRMED, {
           name: b.customerName,
           event: e.title,
-          quantity: b.quantity,
+          items: describeLines(b.lines),
           amount: b.amountPaise === 0 ? 'Free' : formatINR(b.amountPaise),
           when: when.format(e.startsAt),
           venue: e.venue,
@@ -514,22 +745,111 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     }
   }
 
+  function describeLines(lines: Line[]) {
+    const groups = new Map<string, Line[]>();
+    for (const l of lines) groups.set(l.tierName, [...(groups.get(l.tierName) ?? []), l]);
+    return [...groups.entries()]
+      .map(([tier, ls]) => {
+        const seats = ls.map((l) => l.seatLabel).filter(Boolean);
+        return `${tier} × ${ls.length}${seats.length ? ` (${seats.join(', ')})` : ''}`;
+      })
+      .join(', ');
+  }
+
+  /** Can a booking whose hold lapsed still get exactly what it picked? (mirrors inventory.ts) */
+  function canStillHonour(e: Ev, b: Bk) {
+    if (b.lines.some((l) => l.seatKey)) {
+      if (!e.seatLayout) return false;
+      const sellable = sellableSeats(e.seatLayout);
+      const taken = takenSeats(e, b.id);
+      const busy = new Set([...taken.sold, ...taken.held]);
+      return b.lines.every((l) => l.seatKey && sellable.has(l.seatKey) && !busy.has(l.seatKey));
+    }
+    const tiers = tierDtos(e);
+    return b.lines.every((l) => {
+      const t = tiers.find((x) => x.id === l.tierId);
+      return t !== undefined && t.remaining >= b.lines.filter((x) => x.tierId === l.tierId).length;
+    });
+  }
+
+  /** Mirrors reserveLines() in apps/api/src/modules/bookings/inventory.ts. */
+  function reserve(e: Ev, i: ReturnType<typeof createBookingSchema.parse>): Line[] {
+    if (e.seatingMode === 'SEATED') {
+      if (!i.seats) return fail(400, 'VALIDATION', 'Pick your seats on the map', 'seats');
+      const sellable = sellableSeats(e.seatLayout!);
+      const multiple = e.seatLayout!.sections.length > 1;
+      const taken = takenSeats(e);
+      const busy = new Set([...taken.sold, ...taken.held]);
+      return i.seats.map((key) => {
+        const seat = sellable.get(key);
+        const tier = seat ? e.tiers.find((t) => t.id === seat.tierId) : undefined;
+        if (!seat || !tier)
+          return fail(400, 'VALIDATION', 'One of the seats is not available', 'seats');
+        const label = multiple ? `${seat.sectionName} · ${seatLabel(seat)}` : seatLabel(seat);
+        if (busy.has(key))
+          return fail(
+            409,
+            'SEAT_TAKEN',
+            `Seat ${label} was just taken. Please pick another`,
+            'seats',
+          );
+        return {
+          tierId: tier.id,
+          tierName: tier.name,
+          seatKey: key,
+          seatLabel: label,
+          pricePaise: tier.pricePaise,
+        };
+      });
+    }
+    let items = i.items;
+    if (!items) {
+      if (e.tiers.length !== 1) return fail(400, 'VALIDATION', 'Choose a ticket type', 'items');
+      items = [{ tierId: e.tiers[0]!.id, quantity: requestedCount(i) }];
+    }
+    const tiers = tierDtos(e);
+    return items.flatMap((item) => {
+      const t = tiers.find((x) => x.id === item.tierId);
+      if (!t) return fail(400, 'VALIDATION', 'That ticket type is no longer available', 'items');
+      if (item.quantity > t.remaining) {
+        const what = tiers.length > 1 ? `${t.name}: ` : '';
+        return fail(
+          409,
+          'SOLD_OUT',
+          t.remaining === 0 ? `${what}Sold out` : `${what}Only ${t.remaining} ticket(s) left`,
+          'quantity',
+        );
+      }
+      return Array.from({ length: item.quantity }, () => ({
+        tierId: t.id,
+        tierName: t.name,
+        seatKey: null,
+        seatLabel: null,
+        pricePaise: t.pricePaise,
+      }));
+    });
+  }
+
   function settle(orderId: string) {
     const pay = payments.find((p) => p.orderId === orderId) ?? notFound('Payment');
     if (pay.captured) return;
     pay.captured = true;
+    pay.status = 'CAPTURED';
+    pay.failureReason = null;
     const b = byId(bookings, pay.bookingId, 'Booking');
     const e = byId(events, b.eventId, 'Event');
     if (b.status === 'PAID') return;
     const holdLive = b.status === 'PENDING' && b.holdExpiresAt !== null && b.holdExpiresAt > now();
     if (!holdLive) {
-      const c = counts(e);
       const canHonour =
-        b.status !== 'CANCELLED' &&
-        e.status === 'PUBLISHED' &&
-        seatsRemaining(e.capacity, c.sold, c.held) >= b.quantity;
+        b.status !== 'CANCELLED' && e.status === 'PUBLISHED' && canStillHonour(e, b);
       if (!canHonour) {
+        // Demo: the automatic refund completes at once.
         b.needsRefund = true;
+        if (b.status === 'PENDING') b.status = 'EXPIRED';
+        pay.status = 'REFUNDED';
+        pay.refundStatus = 'PROCESSED';
+        pay.refundedAt = now();
         return;
       }
     }
@@ -696,6 +1016,25 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             capacity: i.capacity,
             status: 'DRAFT',
             commissionBps: o.commissionBps,
+            category: i.category,
+            language: i.language,
+            city: i.city,
+            durationMinutes: i.durationMinutes,
+            ageLimit: i.ageLimit,
+            posterId: i.posterId,
+            bannerId: i.bannerId,
+            featured: false,
+            seatingMode: 'GENERAL',
+            seatLayout: null,
+            tiers: [
+              {
+                id: uid(),
+                name: 'General',
+                pricePaise: i.pricePaise,
+                color: TIER_COLORS[0],
+                capacity: i.capacity,
+              },
+            ],
           };
           events.push(e);
           return eventDto(e);
@@ -725,6 +1064,21 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
               'CONFLICT',
               'Tickets are already sold; cancel the event instead of unpublishing',
             );
+          if (i.featured !== undefined && u.role !== 'OWNER')
+            return fail(403, 'FORBIDDEN', 'Only the platform owner can feature events');
+          const single = e.seatingMode === 'GENERAL' && e.tiers.length === 1 ? e.tiers[0] : null;
+          const changesPrice = i.pricePaise !== undefined && i.pricePaise !== e.pricePaise;
+          const changesCapacity = i.capacity !== undefined && i.capacity !== e.capacity;
+          if (!single && (changesPrice || changesCapacity))
+            return fail(
+              409,
+              'CONFLICT',
+              'This event has several ticket types or a seat map: change prices under Tickets & seating',
+            );
+          if (single) {
+            if (i.pricePaise !== undefined) single.pricePaise = i.pricePaise;
+            if (i.capacity !== undefined) single.capacity = i.capacity;
+          }
           Object.assign(
             e,
             { startsAt, endsAt },
@@ -736,6 +1090,13 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           );
           if (i.status === 'CANCELLED') {
             for (const b of bookings.filter((x) => x.eventId === e.id)) {
+              const pay = payments.find((p) => p.bookingId === b.id);
+              if (b.status === 'PAID' && pay?.captured) {
+                // Demo: the automatic refund completes at once.
+                pay.status = 'REFUNDED';
+                pay.refundStatus = 'PROCESSED';
+                pay.refundedAt = now();
+              }
               if (b.status === 'PAID') b.needsRefund = true;
               if (b.status === 'PENDING') {
                 b.status = 'CANCELLED';
@@ -745,6 +1106,83 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             for (const t of tickets.filter((x) => x.eventId === e.id)) t.state = 'VOID';
           }
           return eventDto(e);
+        }),
+      saveSeating: (id, input) =>
+        call(() => {
+          const u = requireRole('OWNER', 'ORGANISER');
+          const i = parse(updateSeatingSchema, input);
+          const e = manageableEvent(u, id);
+          if (e.status === 'CANCELLED')
+            return fail(409, 'CONFLICT', 'A cancelled event cannot be changed');
+          const used = tierDtos(e);
+          const live = (tid: string) => {
+            const t = used.find((x) => x.id === tid);
+            return t ? t.sold + t.held : 0;
+          };
+          if (i.mode !== e.seatingMode && used.some((t) => t.sold + t.held > 0))
+            return fail(
+              409,
+              'CONFLICT',
+              'Tickets are already sold or being paid for, so the seating type cannot change',
+            );
+          for (const t of e.tiers)
+            if (!i.tiers.some((x) => x.id === t.id) && live(t.id) > 0)
+              return fail(
+                409,
+                'CONFLICT',
+                `"${t.name}" tickets are already sold, so this ticket type must stay`,
+              );
+          let capacity = 0;
+          if (i.mode === 'GENERAL') {
+            for (const t of i.tiers) {
+              if ((t.capacity ?? 0) < live(t.id))
+                return fail(
+                  409,
+                  'CONFLICT',
+                  `"${t.name}" already has ${live(t.id)} tickets taken; capacity cannot be lower`,
+                );
+              capacity += t.capacity ?? 0;
+            }
+          } else {
+            const problems = layoutProblems(
+              i.layout!,
+              i.tiers.map((t) => t.id),
+            );
+            if (problems.length) return fail(400, 'VALIDATION', problems[0]!, 'layout');
+            const sellable = sellableSeats(i.layout!);
+            for (const b of liveBookings(e))
+              for (const l of b.lines)
+                if (l.seatKey && sellable.get(l.seatKey)?.tierId !== l.tierId)
+                  return fail(
+                    409,
+                    'CONFLICT',
+                    `Seat ${l.seatLabel} is already booked; keep it in the layout with the same ticket type`,
+                  );
+            capacity = sellable.size;
+          }
+          e.tiers = i.tiers.map((t) => ({
+            id: t.id,
+            name: t.name,
+            pricePaise: t.pricePaise,
+            color: t.color,
+            capacity: i.mode === 'GENERAL' ? t.capacity : null,
+          }));
+          e.seatingMode = i.mode;
+          e.seatLayout = i.mode === 'SEATED' ? i.layout : null;
+          e.capacity = capacity;
+          e.pricePaise = Math.min(...i.tiers.map((t) => t.pricePaise));
+          return eventDto(e);
+        }),
+    },
+
+    media: {
+      upload: (file) =>
+        call(() => {
+          requireRole('OWNER', 'ORGANISER');
+          const id = uid();
+          const url = URL.createObjectURL(file);
+          media.set(id, url);
+          return { id, url };
         }),
     },
 
@@ -895,6 +1333,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
                   : 'Exit recorded',
               attendeeName: visible ? ticket.attendeeName : null,
               eventTitle: visible ? ev.title : null,
+              ticketType: visible ? ticket.tierName : null,
+              seatLabel: visible ? ticket.seatLabel : null,
               inside: visible
                 ? tickets.filter((t) => t.eventId === ev.id && t.state === 'INSIDE').length
                 : null,
@@ -944,27 +1384,31 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           const e = events.find((x) => x.id === id);
           return !e || e.status === 'DRAFT' ? notFound('Event') : publicEventDto(e);
         }),
+      seats: (id) =>
+        call(() => {
+          const e = events.find((x) => x.id === id);
+          if (!e || e.status === 'DRAFT') return notFound('Event');
+          if (!e.seatLayout) return fail(400, 'VALIDATION', 'This event has no seat map');
+          return {
+            layout: e.seatLayout,
+            tiers: tierDtos(e).map((t) => ({ ...t, sold: 0, held: 0 })),
+            ...takenSeats(e),
+          };
+        }),
       book: (eventId, input) =>
         call(() => {
           const i = parse(createBookingSchema, input);
           const e = events.find((x) => x.id === eventId);
           if (!e || !isEventOpen(e.status, e.startsAt, e.endsAt, now())) return notFound('Event');
-          const c = counts(e);
-          const remaining = seatsRemaining(e.capacity, c.sold, c.held);
-          if (i.quantity > remaining)
-            return fail(
-              409,
-              'SOLD_OUT',
-              remaining === 0 ? 'Sold out' : `Only ${remaining} ticket(s) left`,
-              'quantity',
-            );
-          const amount = bookingTotal(e.pricePaise, i.quantity);
+          const lines = reserve(e, i);
+          const amount = lines.reduce((n, l) => n + l.pricePaise, 0);
           const b: Bk = {
             id: uid(),
             eventId: e.id,
             customerName: i.customerName,
             customerPhone: i.customerPhone,
-            quantity: i.quantity,
+            quantity: lines.length,
+            lines,
             attendeeNames: i.attendeeNames,
             amountPaise: amount,
             status: amount === 0 ? 'PAID' : 'PENDING',
@@ -982,7 +1426,17 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             return { booking: bookingDto(b), payment: null, accessToken: b.accessToken };
           }
           const orderId = `order_mock_${token().slice(0, 12)}`;
-          payments.push({ orderId, bookingId: b.id, amountPaise: amount, captured: false });
+          payments.push({
+            orderId,
+            bookingId: b.id,
+            amountPaise: amount,
+            captured: false,
+            status: 'CREATED',
+            failureReason: null,
+            failedAttempts: 0,
+            refundStatus: 'NONE',
+            refundedAt: null,
+          });
           return {
             booking: bookingDto(b),
             payment: { provider: 'mock' as const, orderId, amountPaise: amount, keyId: null },
@@ -1002,6 +1456,19 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           settle(pay.orderId);
           return publicBooking(id, t);
         }),
+      refresh: (id, t) => call(() => publicBooking(id, t)),
+      cancel: (id, t) =>
+        call(() => {
+          const view = publicBooking(id, t);
+          const b = byId(bookings, id, 'Booking');
+          const pay = payments.find((p) => p.bookingId === id);
+          if (b.status === 'PENDING' && !pay?.captured) {
+            b.status = 'CANCELLED';
+            b.holdExpiresAt = null;
+            return publicBooking(id, t);
+          }
+          return view;
+        }),
       ticket: (raw) =>
         call(() => {
           const code = extractTicketCode(raw);
@@ -1009,18 +1476,27 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           if (!t) return notFound('Ticket');
           const e = byId(events, t.eventId, 'Event');
           return {
-            ticket: { id: t.id, code: t.code, attendeeName: t.attendeeName, state: t.state },
+            ticket: ticketDto(t),
+            posterUrl: details(e).posterUrl,
             eventTitle: e.title,
             venue: e.venue,
             startsAt: e.startsAt.toISOString(),
           };
         }),
-      mockPay: (orderId) =>
-        call(() => ({
-          providerOrderId: orderId,
-          providerPaymentId: `pay_mock_${token().slice(0, 10)}`,
-          signature: `sig_mock_${token().slice(0, 10)}`,
-        })),
+      mockPay: (orderId, outcome = 'captured') =>
+        call(() => {
+          const pay = payments.find((p) => p.orderId === orderId);
+          if (pay && outcome === 'failed' && !pay.captured) {
+            pay.status = 'FAILED';
+            pay.failedAttempts += 1;
+            pay.failureReason = 'Payment declined by the bank (test)';
+          }
+          return {
+            providerOrderId: orderId,
+            providerPaymentId: `pay_mock_${token().slice(0, 10)}`,
+            signature: `sig_mock_${token().slice(0, 10)}`,
+          };
+        }),
     },
   };
 
