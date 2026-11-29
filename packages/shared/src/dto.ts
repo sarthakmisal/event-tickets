@@ -258,6 +258,7 @@ export interface PublicBookingDto {
 
 export interface TicketViewDto {
   ticket: TicketDto;
+  eventId: string;
   eventTitle: string;
   venue: string;
   startsAt: IsoDate;

@@ -12,16 +12,11 @@ import { priceText } from './EventCard';
 import { Poster } from './Poster';
 import { SiteLayout } from './SiteLayout';
 import { SiteModal } from './SiteModal';
+import { toneStyle, useHue } from './tone';
 import { durationText, isSoldOut, showDay, showLongDate, showTime } from './when';
 
-function Fact({ icon, children }: { icon: IconName; children: React.ReactNode }) {
-  return (
-    <li className="fact">
-      <Icon name={icon} />
-      <span>{children}</span>
-    </li>
-  );
-}
+const dayNum = new Intl.DateTimeFormat('en-IN', { day: 'numeric', timeZone: 'Asia/Kolkata' });
+const monthName = new Intl.DateTimeFormat('en-IN', { month: 'short', timeZone: 'Asia/Kolkata' });
 
 /** "Book tickets" → confirm the show → (seat maps) how many seats → seat selection. */
 function BookFlow({ event, onClose }: { event: PublicEventDto; onClose: () => void }) {
@@ -111,6 +106,7 @@ export function EventPage() {
   const [booking, setBooking] = useState(false);
   const [more, setMore] = useState(false);
   const e = query.data;
+  const hue = useHue(e?.id ?? id, e?.posterUrl ?? null);
 
   if (!e) {
     return (
@@ -149,114 +145,159 @@ export function EventPage() {
   const cta = canBook ? 'Book tickets' : soldOut ? 'Sold out' : 'Bookings closed';
   const longDescription = e.description.length > 420;
 
+  const start = new Date(e.startsAt);
+  const facts: { icon: IconName; label: string; value: string }[] = [
+    { icon: 'clock', label: 'Starts', value: showTime(e.startsAt) },
+    ...(durationText(e.durationMinutes)
+      ? [
+          {
+            icon: 'hourglass' as IconName,
+            label: 'Duration',
+            value: durationText(e.durationMinutes)!,
+          },
+        ]
+      : []),
+    ...(e.language ? [{ icon: 'globe' as IconName, label: 'Language', value: e.language }] : []),
+    ...(e.ageLimit ? [{ icon: 'users' as IconName, label: 'Age', value: e.ageLimit }] : []),
+    {
+      icon: 'seat',
+      label: 'Seating',
+      value: e.seatingMode === 'SEATED' ? 'Pick your seat' : 'Open seating',
+    },
+  ];
+
   return (
     <SiteLayout>
-      <div className="site-wrap evp">
-        <aside className="evp-side">
-          <div className="evp-poster">
+      <section className="evh" style={toneStyle(hue)}>
+        {(e.bannerUrl ?? e.posterUrl) && (
+          <img className="evh-bg" src={(e.bannerUrl ?? e.posterUrl)!} alt="" />
+        )}
+        <div className="site-wrap evh-in">
+          <div className="evh-poster">
             <Poster event={e} />
           </div>
-          <div className="evp-buy">
-            <div>
-              <span className="evp-buy-label">Tickets</span>
-              <b className="evp-buy-price">{priceText(e)}</b>
-              {e.open && !soldOut && e.remaining <= 20 && (
-                <span className="evp-buy-few">Only {e.remaining} left</span>
-              )}
+          <div className="evh-copy">
+            <div className="evh-top">
+              <span className="evh-cat">{e.category}</span>
+              <button
+                type="button"
+                className="evh-share"
+                onClick={() => void share()}
+                aria-label="Share"
+              >
+                <Icon name="share" />
+              </button>
             </div>
-            <button
-              type="button"
-              className="cta"
-              disabled={!canBook}
-              onClick={() => setBooking(true)}
-            >
-              {cta}
-            </button>
+            <h1 className="evp-title">{e.title}</h1>
+            <div className="evh-when">
+              <span className="evh-date" aria-hidden="true">
+                <b>{dayNum.format(start)}</b>
+                {monthName.format(start)}
+              </span>
+              <div>
+                <b>
+                  {showLongDate(e.startsAt).replace(/,? \d{4}$/, '')}, {showTime(e.startsAt)}
+                </b>
+                <span>
+                  {e.venue}
+                  {e.city ? `, ${e.city}` : ''}
+                </span>
+              </div>
+            </div>
+            <div className="evh-buy">
+              <div>
+                <b>{priceText(e)}</b>
+                {e.open && !soldOut && e.remaining <= 20 ? (
+                  <span className="evh-few">Only {e.remaining} left</span>
+                ) : (
+                  <span>{e.seatingMode === 'SEATED' ? 'Choose your seats' : 'Open seating'}</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="cta big"
+                disabled={!canBook}
+                onClick={() => setBooking(true)}
+              >
+                {cta}
+              </button>
+            </div>
           </div>
-        </aside>
-        <div className="evp-main">
-          <div className="evp-titlebar">
-            <span className="evp-cat">{e.category}</span>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => void share()}
-              aria-label="Share"
-            >
-              <Icon name="share" />
-            </button>
-          </div>
-          <h1 className="evp-title">{e.title}</h1>
-          <ul className="facts">
-            <Fact icon="calendar">
-              {showDay(e.startsAt)}, {showTime(e.startsAt)}
-            </Fact>
-            {durationText(e.durationMinutes) && (
-              <Fact icon="hourglass">{durationText(e.durationMinutes)}</Fact>
+        </div>
+      </section>
+
+      <div className="site-wrap evb">
+        <ul className="facts">
+          {facts.map((f) => (
+            <li key={f.label} className="fact">
+              <Icon name={f.icon} />
+              <span>{f.label}</span>
+              <b>{f.value}</b>
+            </li>
+          ))}
+        </ul>
+
+        <div className="evb-grid">
+          <div className="evb-main">
+            {e.description && (
+              <section className="evp-sec">
+                <h2>About the show</h2>
+                <p className={`evp-about${longDescription && !more ? ' is-clamped' : ''}`}>
+                  {e.description}
+                </p>
+                {longDescription && (
+                  <button type="button" className="textbtn" onClick={() => setMore(!more)}>
+                    {more ? 'Show less' : 'Read more'}
+                  </button>
+                )}
+              </section>
             )}
-            {e.language && <Fact icon="globe">{e.language}</Fact>}
-            {e.ageLimit && <Fact icon="users">{e.ageLimit}</Fact>}
-            <Fact icon="seat">
-              {e.seatingMode === 'SEATED' ? 'Choose your seat' : 'Open seating'}
-            </Fact>
-            <Fact icon="pin">
-              {e.venue}
-              {e.city ? `, ${e.city}` : ''}
-            </Fact>
-          </ul>
 
-          {e.description && (
             <section className="evp-sec">
-              <h2>About the show</h2>
-              <p className={`evp-about${longDescription && !more ? ' is-clamped' : ''}`}>
-                {e.description}
-              </p>
-              {longDescription && (
-                <button type="button" className="textbtn" onClick={() => setMore(!more)}>
-                  {more ? 'Show less' : 'Read more'}
-                </button>
-              )}
+              <h2>Tickets</h2>
+              <ul className="tierlist">
+                {e.tiers.map((t) => (
+                  <li key={t.id} className={t.remaining === 0 ? 'is-out' : ''}>
+                    <i style={{ background: t.color }} aria-hidden="true" />
+                    <span className="tierlist-name">{t.name}</span>
+                    <span className="tierlist-left">
+                      {t.remaining === 0
+                        ? 'Sold out'
+                        : t.remaining <= 10
+                          ? `${t.remaining} left`
+                          : ''}
+                    </span>
+                    <b>{t.pricePaise === 0 ? 'Free' : formatINR(t.pricePaise)}</b>
+                  </li>
+                ))}
+              </ul>
             </section>
-          )}
-
-          <section className="evp-sec">
-            <h2>Ticket prices</h2>
-            <ul className="tierlist">
-              {e.tiers.map((t) => (
-                <li key={t.id} className={t.remaining === 0 ? 'is-out' : ''}>
-                  <i style={{ background: t.color }} aria-hidden="true" />
-                  <span className="tierlist-name">{t.name}</span>
-                  <span className="tierlist-left">
-                    {t.remaining === 0
-                      ? 'Sold out'
-                      : t.remaining <= 10
-                        ? `${t.remaining} left`
-                        : ''}
-                  </span>
-                  <b>{t.pricePaise === 0 ? 'Free' : formatINR(t.pricePaise)}</b>
-                </li>
-              ))}
-            </ul>
-          </section>
-
-          <section className="evp-sec evp-venue">
-            <h2>Venue</h2>
-            <p>
-              <b>{e.venue}</b>
-              {e.city && <span>{e.city}</span>}
-            </p>
-            <a
-              className="textbtn"
-              href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                `${e.venue} ${e.city}`,
-              )}`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              <Icon name="pin" /> Get directions
-            </a>
-          </section>
-          <p className="evp-org">Presented by {e.organiserName}</p>
+          </div>
+          <aside className="evb-side">
+            <section className="evp-sec evp-venue">
+              <h2>Venue</h2>
+              <div className="venue-card">
+                <span className="venue-pin" aria-hidden="true">
+                  <Icon name="pin" />
+                </span>
+                <p>
+                  <b>{e.venue}</b>
+                  {e.city && <span>{e.city}</span>}
+                </p>
+                <a
+                  className="cta ghost"
+                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                    `${e.venue} ${e.city}`,
+                  )}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Directions
+                </a>
+              </div>
+            </section>
+            <p className="evp-org">Presented by {e.organiserName}</p>
+          </aside>
         </div>
       </div>
 

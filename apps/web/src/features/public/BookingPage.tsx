@@ -1,14 +1,15 @@
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import type { BookingDto, PublicEventDto, TicketDto } from '@et/shared';
+import { useState } from 'react';
+import type { BookingDto, PublicEventDto } from '@et/shared';
 import { Icon } from '../../components/Icon';
-import { BookingStatusPill, TicketStatePill } from '../../components/status';
-import { QrImage } from '../../components/ui';
-import { api } from '../../lib/api';
-import { ticketLink } from '../../lib/config';
+import { BookingStatusPill } from '../../components/status';
 import { fmtDateTime, formatINR } from '../../lib/format';
+import { api } from '../../lib/api';
 import { useQuery } from '../../lib/hooks';
+import { Pass } from '../site/Pass';
 import { Poster } from '../site/Poster';
 import { SiteLayout } from '../site/SiteLayout';
+import { toneStyle, useHue } from '../site/tone';
 import { showDay, showTime } from '../site/when';
 
 /**
@@ -61,71 +62,45 @@ function PaymentBanner({ b }: { b: BookingDto }) {
   );
 }
 
-/** One ticket as a perforated stub: who, what, where on the left; the gate QR on the right. */
-function TicketStub({
-  ticket,
+/** The page behind the WhatsApp link: payment status and one ticket stub per person. */
+/** Passes side by side on desktop; on phones a swipeable stack, like a wallet. */
+function Passes({
+  booking,
   event,
-  index,
-  total,
+  hue,
 }: {
-  ticket: TicketDto;
+  booking: BookingDto;
   event: PublicEventDto;
-  index: number;
-  total: number;
+  hue: number;
 }) {
-  const used = ticket.state !== 'ISSUED';
+  const [at, setAt] = useState(0);
+  const n = booking.tickets.length;
   return (
-    <article
-      className={`stub${ticket.state === 'VOID' ? ' is-void' : ''}`}
-      aria-label={`Ticket ${index + 1}`}
-    >
-      <div className="stub-main">
-        <span className="stub-count">
-          Ticket {index + 1} of {total}
-        </span>
-        <b className="stub-name">{ticket.attendeeName}</b>
-        <div className="stub-grid">
-          <div>
-            <span>Type</span>
-            <b>{ticket.tierName ?? 'General'}</b>
-          </div>
-          {ticket.seatLabel && (
-            <div>
-              <span>Seat</span>
-              <b>{ticket.seatLabel}</b>
-            </div>
-          )}
-          <div>
-            <span>Date</span>
-            <b>{showDay(event.startsAt)}</b>
-          </div>
-          <div>
-            <span>Time</span>
-            <b>{showTime(event.startsAt)}</b>
-          </div>
+    <div className="passes-wrap">
+      <div
+        className={`passes${n === 1 ? ' is-single' : ''}`}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          const card = el.firstElementChild as HTMLElement | null;
+          if (card) setAt(Math.round(el.scrollLeft / (card.offsetWidth + 16)));
+        }}
+      >
+        {booking.tickets.map((t, i) => (
+          <Pass key={t.id} ticket={t} event={event} index={i} total={n} hue={hue} />
+        ))}
+      </div>
+      {n > 1 && (
+        <div className="passes-dots" aria-hidden="true">
+          {booking.tickets.map((t, i) => (
+            <i key={t.id} className={i === at ? 'is-on' : ''} />
+          ))}
         </div>
-        {used && <TicketStatePill state={ticket.state} />}
-      </div>
-      <div className="stub-qr">
-        <QrImage
-          value={ticketLink(ticket.code)}
-          size={148}
-          label={`QR for ${ticket.attendeeName}`}
-        />
-        <code>{ticket.code}</code>
-        <a
-          className="textbtn"
-          href={`/api/public/tickets/${ticket.code}/qr.png`}
-          download={`ticket-${ticket.code}.png`}
-        >
-          <Icon name="download" /> Save QR
-        </a>
-      </div>
-    </article>
+      )}
+    </div>
   );
 }
 
-/** The page behind the WhatsApp link: payment status and one ticket stub per person. */
+/** The page behind the WhatsApp link: payment status, then one pass per person. */
 export function BookingPage() {
   const { id = '' } = useParams();
   const token = useSearchParams()[0].get('t') ?? '';
@@ -134,6 +109,8 @@ export function BookingPage() {
   const view = data.data;
   const b = view?.booking;
   const e = view?.event;
+  const hue = useHue(e?.id ?? id, e?.posterUrl ?? null);
+  const paid = b?.status === 'PAID' && b.tickets.length > 0;
 
   return (
     <SiteLayout bare>
@@ -150,62 +127,62 @@ export function BookingPage() {
         </div>
       )}
       {b && e && (
-        <div className="site-wrap bk">
-          <header className="bk-head">
-            <Poster event={e} className="bk-poster" />
-            <div>
-              <p className="bk-status">
-                {b.status === 'PAID' ? (
+        <div className={`bk${paid ? ' is-paid' : ''}`} style={toneStyle(hue)}>
+          <div className="bk-glow" aria-hidden="true" />
+          <div className="site-wrap bk-in">
+            <header className="bk-head">
+              {paid ? (
+                <>
                   <span className="bk-ok">
                     <Icon name="check" /> Booking confirmed
                   </span>
-                ) : (
-                  <BookingStatusPill status={b.status} />
-                )}
-              </p>
-              <h1>{e.title}</h1>
-              <p className="bk-meta">
-                <span>
-                  <Icon name="calendar" /> {showDay(e.startsAt)}, {showTime(e.startsAt)}
-                </span>
-                <span>
-                  <Icon name="pin" /> {e.venue}
-                  {e.city ? `, ${e.city}` : ''}
-                </span>
-              </p>
-              <p className="bk-who">
-                {b.customerName}, {b.quantity} {b.quantity === 1 ? 'ticket' : 'tickets'},{' '}
-                {b.amountPaise === 0 ? 'free' : formatINR(b.amountPaise)}
-              </p>
-            </div>
-          </header>
-          <PaymentBanner b={b} />
-          {b.status === 'PAID' && b.tickets.length > 0 && (
-            <>
+                  <h1>You’re going to {e.title}</h1>
+                  <p className="bk-meta">
+                    {b.quantity} {b.quantity === 1 ? 'ticket' : 'tickets'} for {b.customerName}
+                    {b.amountPaise > 0 ? `, ${formatINR(b.amountPaise)} paid` : ''}. A copy is on
+                    your WhatsApp.
+                  </p>
+                </>
+              ) : (
+                <div className="bk-pending">
+                  <Poster event={e} className="bk-poster" />
+                  <div>
+                    <BookingStatusPill status={b.status} />
+                    <h1>{e.title}</h1>
+                    <p className="bk-meta">
+                      {showDay(e.startsAt)}, {showTime(e.startsAt)}, {e.venue}
+                    </p>
+                    <p className="bk-meta">
+                      {b.customerName}, {b.quantity} {b.quantity === 1 ? 'ticket' : 'tickets'},{' '}
+                      {b.amountPaise === 0 ? 'free' : formatINR(b.amountPaise)}
+                    </p>
+                  </div>
+                </div>
+              )}
+            </header>
+            <PaymentBanner b={b} />
+            {paid && <Passes booking={b} event={e} hue={hue} />}
+            {paid && (
               <p className="bk-hint">
-                Show each QR at the gate. Everyone scans their own ticket; a screenshot works too.
+                <Icon name="qr" /> Each guest shows their own QR at the gate. Turn your screen
+                brightness up; a screenshot works too.
               </p>
-              <div className="stubs">
-                {b.tickets.map((t, i) => (
-                  <TicketStub key={t.id} ticket={t} event={e} index={i} total={b.tickets.length} />
+            )}
+            {b.status !== 'PAID' && b.items.length > 0 && (
+              <ul className="bk-items">
+                {b.items.map((it, i) => (
+                  <li key={i}>
+                    {it.tierName}
+                    {it.seatLabel ? `, ${it.seatLabel}` : ''}
+                    <b>{formatINR(it.pricePaise)}</b>
+                  </li>
                 ))}
-              </div>
-            </>
-          )}
-          {b.status !== 'PAID' && b.items.length > 0 && (
-            <ul className="bk-items">
-              {b.items.map((it, i) => (
-                <li key={i}>
-                  {it.tierName}
-                  {it.seatLabel ? `, ${it.seatLabel}` : ''}
-                  <b>{formatINR(it.pricePaise)}</b>
-                </li>
-              ))}
-            </ul>
-          )}
-          <Link to="/" className="textbtn">
-            Find more shows
-          </Link>
+              </ul>
+            )}
+            <Link to="/" className="textbtn bk-more">
+              Find more shows
+            </Link>
+          </div>
         </div>
       )}
     </SiteLayout>

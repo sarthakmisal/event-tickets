@@ -2,7 +2,12 @@ import { useState } from 'react';
 import type { PublicEventDto } from '@et/shared';
 import { hueOf } from '../../lib/format';
 
-type PosterEvent = Pick<PublicEventDto, 'id' | 'title' | 'category' | 'posterUrl'>;
+type PosterEvent = Pick<PublicEventDto, 'id' | 'title' | 'category' | 'posterUrl'> & {
+  startsAt?: string;
+};
+
+const dayNum = new Intl.DateTimeFormat('en-IN', { day: 'numeric', timeZone: 'Asia/Kolkata' });
+const monthName = new Intl.DateTimeFormat('en-IN', { month: 'short', timeZone: 'Asia/Kolkata' });
 
 /**
  * The event's poster, or (when none was uploaded, or it fails to load) a typographic poster generated
@@ -30,7 +35,15 @@ export function Poster({ event, className = '' }: { event: PosterEvent; classNam
       role="img"
       aria-label={`${event.title} poster`}
     >
-      <span className="poster-art-cat">{event.category}</span>
+      <span className="poster-art-top">
+        <span className="poster-art-cat">{event.category}</span>
+        {event.startsAt && (
+          <span className="poster-art-date">
+            <b>{dayNum.format(new Date(event.startsAt))}</b>
+            {monthName.format(new Date(event.startsAt))}
+          </span>
+        )}
+      </span>
       <span className="poster-art-title">{event.title}</span>
     </div>
   );

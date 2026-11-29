@@ -13,7 +13,17 @@ import { payWithRazorpay } from '../public/checkout';
 import { Poster } from './Poster';
 import { SiteLayout } from './SiteLayout';
 import { SiteModal } from './SiteModal';
+import { toneStyle, useHue } from './tone';
 import { showDay, showTime } from './when';
+
+/** Whatever was typed or autofilled (+91 98765 43210, 098765…, 98765-43210) → 10 digits. */
+function tenDigits(raw: string): string {
+  let d = raw.replace(/\D/g, '');
+  if (d.length > 10 && d.startsWith('91')) d = d.slice(2);
+  if (d.length > 10 && d.startsWith('0')) d = d.slice(1);
+  return d.slice(0, 10);
+}
+const groupPhone = (d: string) => (d.length > 5 ? `${d.slice(0, 5)} ${d.slice(5)}` : d);
 
 type Step = 'select' | 'details' | 'pay';
 interface Line {
@@ -36,13 +46,12 @@ function useCountdown(iso: string | null): number {
   return left;
 }
 
-const steps: { id: Step; label: string }[] = [
-  { id: 'select', label: 'Seats' },
-  { id: 'details', label: 'Your details' },
-  { id: 'pay', label: 'Payment' },
-];
-
-function Stepper({ step }: { step: Step }) {
+function Stepper({ step, seated }: { step: Step; seated: boolean }) {
+  const steps: { id: Step; label: string }[] = [
+    { id: 'select', label: seated ? 'Seats' : 'Tickets' },
+    { id: 'details', label: 'Your details' },
+    { id: 'pay', label: 'Payment' },
+  ];
   const at = steps.findIndex((s) => s.id === step);
   return (
     <ol className="bsteps" aria-label="Booking steps">
@@ -66,7 +75,9 @@ function Summary({
   lines,
   children,
   countControl,
+  hue,
 }: {
+  hue: number;
   event: PublicEventDto;
   lines: Line[];
   children: React.ReactNode;
@@ -76,8 +87,9 @@ function Summary({
   const groups = new Map<string, Line[]>();
   for (const l of lines) groups.set(l.tierName, [...(groups.get(l.tierName) ?? []), l]);
   return (
-    <aside className="summary" aria-label="Booking summary">
+    <aside className="summary" aria-label="Booking summary" style={toneStyle(hue)}>
       <div className="summary-show">
+        {event.posterUrl && <img className="summary-bg" src={event.posterUrl} alt="" />}
         <Poster event={event} className="summary-poster" />
         <div>
           <b>{event.title}</b>
@@ -87,32 +99,35 @@ function Summary({
           <span>{event.venue}</span>
         </div>
       </div>
-      {countControl}
-      {lines.length > 0 ? (
-        <ul className="summary-lines">
-          {[...groups.entries()].map(([tier, ls]) => (
-            <li key={tier}>
-              <div>
-                <i style={{ background: ls[0]!.color }} aria-hidden="true" />
-                <span>
-                  {tier} × {ls.length}
-                </span>
-                <b>{formatINR(ls.reduce((s, l) => s + l.pricePaise, 0))}</b>
-              </div>
-              {ls.some((l) => l.label) && (
-                <p className="summary-seats">{ls.map((l) => l.label).join(', ')}</p>
-              )}
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <p className="summary-empty">Nothing picked yet.</p>
-      )}
-      <div className="summary-total">
-        <span>Total</span>
-        <b>{total === 0 && lines.length ? 'Free' : formatINR(total)}</b>
+      <div className="summary-tear" aria-hidden="true" />
+      <div className="summary-body">
+        {countControl}
+        {lines.length > 0 ? (
+          <ul className="summary-lines">
+            {[...groups.entries()].map(([tier, ls]) => (
+              <li key={tier}>
+                <div>
+                  <i style={{ background: ls[0]!.color }} aria-hidden="true" />
+                  <span>
+                    {tier} × {ls.length}
+                  </span>
+                  <b>{formatINR(ls.reduce((s, l) => s + l.pricePaise, 0))}</b>
+                </div>
+                {ls.some((l) => l.label) && (
+                  <p className="summary-seats">{ls.map((l) => l.label).join(', ')}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="summary-empty">Nothing picked yet.</p>
+        )}
+        <div className="summary-total">
+          <span>Total</span>
+          <b>{total === 0 && lines.length ? 'Free' : formatINR(total)}</b>
+        </div>
+        {children}
       </div>
-      {children}
     </aside>
   );
 }
@@ -278,6 +293,7 @@ export function BookPage() {
   const toast = useToast();
   const eventQ = useQuery(() => api.public.event(id), [id]);
   const event = eventQ.data;
+  const hue = useHue(event?.id ?? id, event?.posterUrl ?? null);
   const seated = event?.seatingMode === 'SEATED';
   const mapQ = useQuery<SeatMapDto | null>(
     () => (seated ? api.public.seats(id) : Promise.resolve(null)),
@@ -458,7 +474,7 @@ export function BookPage() {
               {showDay(event.startsAt)}, {showTime(event.startsAt)}, {event.venue}
             </span>
           </div>
-          <Stepper step={step} />
+          <Stepper step={step} seated={seated} />
         </div>
       </div>
 
@@ -533,47 +549,52 @@ export function BookPage() {
           {step === 'select' && !seated && (
             <div className="tickets">
               <h1 className="book-h">Choose tickets</h1>
-              {event.tiers.map((t) => {
-                const n = counts[t.id] ?? 0;
-                const limit = Math.min(t.remaining, max - count + n);
-                return (
-                  <div key={t.id} className={`ticketrow${t.remaining === 0 ? ' is-out' : ''}`}>
-                    <i style={{ background: t.color }} aria-hidden="true" />
-                    <div className="ticketrow-name">
-                      <b>{t.name}</b>
-                      <span>
-                        {t.remaining === 0
-                          ? 'Sold out'
-                          : t.remaining <= 10
-                            ? `Only ${t.remaining} left`
-                            : 'Available'}
-                      </span>
+              <div className="ticketrows">
+                {event.tiers.map((t) => {
+                  const n = counts[t.id] ?? 0;
+                  const limit = Math.min(t.remaining, max - count + n);
+                  return (
+                    <div
+                      key={t.id}
+                      className={`ticketrow${t.remaining === 0 ? ' is-out' : ''}${n > 0 ? ' is-picked' : ''}`}
+                    >
+                      <i style={{ background: t.color }} aria-hidden="true" />
+                      <div className="ticketrow-name">
+                        <b>{t.name}</b>
+                        <span className={t.remaining > 0 && t.remaining <= 10 ? 'is-few' : ''}>
+                          {t.remaining === 0
+                            ? 'Sold out'
+                            : t.remaining <= 10
+                              ? `Only ${t.remaining} left`
+                              : 'Available'}
+                        </span>
+                      </div>
+                      <b className="ticketrow-price">
+                        {t.pricePaise === 0 ? 'Free' : formatINR(t.pricePaise)}
+                      </b>
+                      <div className="stepperq" role="group" aria-label={`${t.name} tickets`}>
+                        <button
+                          type="button"
+                          aria-label={`One less ${t.name}`}
+                          disabled={n === 0}
+                          onClick={() => setCounts({ ...counts, [t.id]: n - 1 })}
+                        >
+                          <Icon name="minus" />
+                        </button>
+                        <output aria-live="polite">{n}</output>
+                        <button
+                          type="button"
+                          aria-label={`One more ${t.name}`}
+                          disabled={n >= limit}
+                          onClick={() => setCounts({ ...counts, [t.id]: n + 1 })}
+                        >
+                          <Icon name="plus" />
+                        </button>
+                      </div>
                     </div>
-                    <b className="ticketrow-price">
-                      {t.pricePaise === 0 ? 'Free' : formatINR(t.pricePaise)}
-                    </b>
-                    <div className="stepperq" role="group" aria-label={`${t.name} tickets`}>
-                      <button
-                        type="button"
-                        aria-label={`One less ${t.name}`}
-                        disabled={n === 0}
-                        onClick={() => setCounts({ ...counts, [t.id]: n - 1 })}
-                      >
-                        <Icon name="minus" />
-                      </button>
-                      <output aria-live="polite">{n}</output>
-                      <button
-                        type="button"
-                        aria-label={`One more ${t.name}`}
-                        disabled={n >= limit}
-                        onClick={() => setCounts({ ...counts, [t.id]: n + 1 })}
-                      >
-                        <Icon name="plus" />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
               <p className="book-hint">Up to {max} tickets per booking.</p>
             </div>
           )}
@@ -602,15 +623,19 @@ export function BookPage() {
                   <input
                     type="tel"
                     inputMode="numeric"
-                    autoComplete="tel-national"
-                    value={phone}
-                    maxLength={14}
-                    onChange={(e) => setPhone(e.target.value)}
+                    autoComplete="tel"
+                    placeholder="98765 43210"
+                    value={groupPhone(phone)}
+                    onChange={(e) => setPhone(tenDigits(e.target.value))}
                     aria-invalid={!!errors.customerPhone}
                     required
                   />
                 </div>
-                {errors.customerPhone && <em>{errors.customerPhone}</em>}
+                {errors.customerPhone ? (
+                  <em>{errors.customerPhone}</em>
+                ) : (
+                  <small>Just the 10 digits; no need for +91.</small>
+                )}
               </label>
               {(errors.seats || errors.items || errors.quantity) && (
                 <p className="form-err" role="alert">
@@ -644,6 +669,7 @@ export function BookPage() {
         </div>
 
         <Summary
+          hue={hue}
           event={event}
           lines={lines}
           countControl={step === 'select' ? countControl : undefined}

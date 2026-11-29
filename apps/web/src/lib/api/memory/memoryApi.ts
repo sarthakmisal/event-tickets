@@ -1478,6 +1478,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           return {
             ticket: ticketDto(t),
             posterUrl: details(e).posterUrl,
+            eventId: e.id,
             eventTitle: e.title,
             venue: e.venue,
             startsAt: e.startsAt.toISOString(),

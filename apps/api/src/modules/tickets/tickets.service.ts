@@ -30,6 +30,7 @@ export function createTicketsService(db: Db, webUrl: string) {
       const ticket = await load(rawCode);
       return {
         ticket: toTicketDto(ticket),
+        eventId: ticket.event_id,
         eventTitle: ticket.event_title,
         venue: ticket.event_venue,
         startsAt: ticket.event_starts_at.toISOString(),
