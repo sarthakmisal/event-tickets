@@ -86,22 +86,22 @@ export function buildApp({
     overrides.gateway ??
     (env.PAYMENT_PROVIDER === 'razorpay'
       ? createRazorpayGateway({
-          keyId: env.RAZORPAY_KEY_ID ?? '',
-          keySecret: env.RAZORPAY_KEY_SECRET ?? '',
-          webhookSecret: env.RAZORPAY_WEBHOOK_SECRET ?? '',
-        })
+        keyId: env.RAZORPAY_KEY_ID ?? '',
+        keySecret: env.RAZORPAY_KEY_SECRET ?? '',
+        webhookSecret: env.RAZORPAY_WEBHOOK_SECRET ?? '',
+      })
       : createMockGateway(env.APP_SECRET));
   const mock =
     gateway.name === 'mock' && 'simulatePayment' in gateway ? (gateway as MockGateway) : null;
   const whatsappQr =
     env.WHATSAPP_PROVIDER === 'qr' && !overrides.whatsapp
       ? createQrWhatsApp({
-          store: createAuthStore(db),
-          createSocket: overrides.whatsappSocket ?? createBaileysSocket,
-          log,
-          minGapMs: env.WHATSAPP_MIN_GAP_SECONDS * 1000,
-          dailyLimit: env.WHATSAPP_DAILY_LIMIT,
-        })
+        store: createAuthStore(db),
+        createSocket: overrides.whatsappSocket ?? createBaileysSocket,
+        log,
+        minGapMs: env.WHATSAPP_MIN_GAP_SECONDS * 1000,
+        dailyLimit: env.WHATSAPP_DAILY_LIMIT,
+      })
       : null;
   const whatsapp = overrides.whatsapp ?? whatsappQr?.provider ?? createWhatsAppProvider(env, log);
 
@@ -138,6 +138,12 @@ export function buildApp({
       },
     }),
   );
+  // Belt-and-braces: remove a COOP header even if an older Helmet or proxy middleware sets it.
+  app.use((_req, res, next) => {
+    res.removeHeader('Cross-Origin-Opener-Policy');
+    next();
+  });
+
   app.get('/healthz', (_req, res) => res.json({ ok: true }));
 
   // Webhooks first: they need the raw body and carry their own signature auth (no CSRF header).
