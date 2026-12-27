@@ -95,9 +95,9 @@ const healthy = () => {
 };
 
 describe('getting paid', () => {
-  it('allows Razorpay Checkout payment popups to communicate with the booking page', async () => {
+  it('does not isolate Razorpay Checkout from the booking page', async () => {
     const res = await anon.get('/healthz');
-    expect(res.headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+    expect(res.headers['cross-origin-opener-policy']).toBeUndefined();
   });
 
   it('issues tickets only after Razorpay confirms the capture (checkout path)', async () => {

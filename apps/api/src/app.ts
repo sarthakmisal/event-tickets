@@ -121,8 +121,8 @@ export function buildApp({
   app.set('trust proxy', env.TRUST_PROXY);
   app.use(
     helmet({
-      // Razorpay Checkout opens payment windows that must retain access to their opener.
-      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
+      // Match the local Vite origin: do not isolate Razorpay payment windows from this page.
+      crossOriginOpenerPolicy: false,
       contentSecurityPolicy: {
         directives: {
           ...helmet.contentSecurityPolicy.getDefaultDirectives(),
