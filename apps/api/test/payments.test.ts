@@ -95,6 +95,11 @@ const healthy = () => {
 };
 
 describe('getting paid', () => {
+  it('allows Razorpay Checkout payment popups to communicate with the booking page', async () => {
+    const res = await anon.get('/healthz');
+    expect(res.headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+  });
+
   it('issues tickets only after Razorpay confirms the capture (checkout path)', async () => {
     const { created } = await book({ qty: 2 });
     const paid = await confirm(created, rz.checkoutResult(rz.pay(created.payment.orderId)));

@@ -121,6 +121,8 @@ export function buildApp({
   app.set('trust proxy', env.TRUST_PROXY);
   app.use(
     helmet({
+      // Razorpay Checkout opens payment windows that must retain access to their opener.
+      crossOriginOpenerPolicy: { policy: 'same-origin-allow-popups' },
       contentSecurityPolicy: {
         directives: {
           ...helmet.contentSecurityPolicy.getDefaultDirectives(),
