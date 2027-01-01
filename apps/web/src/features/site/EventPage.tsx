@@ -2,21 +2,18 @@ import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import type { PublicEventDto } from '@et/shared';
 import { Icon } from '../../components/Icon';
-import type { IconName } from '../../components/Icon';
 import { useToast } from '../../components/ui';
 import { api } from '../../lib/api';
 import { eventLink } from '../../lib/config';
 import { formatINR } from '../../lib/format';
 import { useQuery } from '../../lib/hooks';
-import { priceText } from './EventCard';
+import { chargeText, priceText } from './EventCard';
+import { recall } from './known';
 import { Poster } from './Poster';
 import { SiteLayout } from './SiteLayout';
 import { SiteModal } from './SiteModal';
 import { toneStyle, useHue } from './tone';
-import { durationText, isSoldOut, showDay, showLongDate, showTime } from './when';
-
-const dayNum = new Intl.DateTimeFormat('en-IN', { day: 'numeric', timeZone: 'Asia/Kolkata' });
-const monthName = new Intl.DateTimeFormat('en-IN', { month: 'short', timeZone: 'Asia/Kolkata' });
+import { durationText, isLong, isSoldOut, showDay, showLongDate, showTime } from './when';
 
 /** "Book tickets" → confirm the show → (seat maps) how many seats → seat selection. */
 function BookFlow({ event, onClose }: { event: PublicEventDto; onClose: () => void }) {
@@ -88,6 +85,7 @@ function BookFlow({ event, onClose }: { event: PublicEventDto; onClose: () => vo
       </div>
       <div className="smodal-actions">
         <button
+          key="select"
           type="button"
           className="cta wide"
           onClick={() => navigate(`/e/${event.id}/book?n=${Math.min(count, max)}`)}
@@ -102,7 +100,7 @@ function BookFlow({ event, onClose }: { event: PublicEventDto; onClose: () => vo
 export function EventPage() {
   const { id = '' } = useParams();
   const toast = useToast();
-  const query = useQuery(() => api.public.event(id), [id], 30_000);
+  const query = useQuery(() => api.public.event(id), [id], 30_000, recall(id));
   const [booking, setBooking] = useState(false);
   const [more, setMore] = useState(false);
   const e = query.data;
@@ -145,81 +143,55 @@ export function EventPage() {
   const cta = canBook ? 'Book tickets' : soldOut ? 'Sold out' : 'Bookings closed';
   const longDescription = e.description.length > 420;
 
-  const start = new Date(e.startsAt);
-  const facts: { icon: IconName; label: string; value: string }[] = [
-    { icon: 'clock', label: 'Starts', value: showTime(e.startsAt) },
-    ...(durationText(e.durationMinutes)
-      ? [
-          {
-            icon: 'hourglass' as IconName,
-            label: 'Duration',
-            value: durationText(e.durationMinutes)!,
-          },
-        ]
-      : []),
-    ...(e.language ? [{ icon: 'globe' as IconName, label: 'Language', value: e.language }] : []),
-    ...(e.ageLimit ? [{ icon: 'users' as IconName, label: 'Age', value: e.ageLimit }] : []),
-    {
-      icon: 'seat',
-      label: 'Seating',
-      value: e.seatingMode === 'SEATED' ? 'Pick your seat' : 'Open seating',
-    },
-  ];
+  const facts = [
+    { label: 'Duration', value: durationText(e.durationMinutes) },
+    { label: 'Language', value: e.language },
+    { label: 'Age', value: e.ageLimit },
+    { label: 'Type', value: e.category },
+    { label: 'Seating', value: e.seatingMode === 'SEATED' ? 'Pick your seat' : 'Open seating' },
+  ].filter((f) => f.value);
 
   return (
-    <SiteLayout>
+    <SiteLayout dark>
       <section className="evh" style={toneStyle(hue)}>
-        {(e.bannerUrl ?? e.posterUrl) && (
-          <img className="evh-bg" src={(e.bannerUrl ?? e.posterUrl)!} alt="" />
-        )}
         <div className="site-wrap evh-in">
           <div className="evh-poster">
-            <Poster event={e} />
+            <Poster event={e} eager />
           </div>
           <div className="evh-copy">
-            <div className="evh-top">
-              <span className="evh-cat">{e.category}</span>
-              <button
-                type="button"
-                className="evh-share"
-                onClick={() => void share()}
-                aria-label="Share"
-              >
-                <Icon name="share" />
-              </button>
-            </div>
-            <h1 className="evp-title">{e.title}</h1>
-            <div className="evh-when">
-              <span className="evh-date" aria-hidden="true">
-                <b>{dayNum.format(start)}</b>
-                {monthName.format(start)}
+            <h1 className={`evp-title${isLong(e.title) ? ' is-long' : ''}`}>{e.title}</h1>
+            <p className="evh-when">
+              <b>
+                {showLongDate(e.startsAt).replace(/,? \d{4}$/, '')}, {showTime(e.startsAt)}
+              </b>
+              <span>
+                {e.venue}
+                {e.city ? `, ${e.city}` : ''}
               </span>
-              <div>
-                <b>
-                  {showLongDate(e.startsAt).replace(/,? \d{4}$/, '')}, {showTime(e.startsAt)}
-                </b>
-                <span>
-                  {e.venue}
-                  {e.city ? `, ${e.city}` : ''}
-                </span>
-              </div>
-            </div>
+            </p>
             <div className="evh-buy">
-              <div>
-                <b>{priceText(e)}</b>
-                {e.open && !soldOut && e.remaining <= 20 ? (
-                  <span className="evh-few">Only {e.remaining} left</span>
-                ) : (
-                  <span>{e.seatingMode === 'SEATED' ? 'Choose your seats' : 'Open seating'}</span>
-                )}
-              </div>
               <button
                 type="button"
-                className="cta big"
+                className="cta big on-dark"
                 disabled={!canBook}
                 onClick={() => setBooking(true)}
               >
                 {cta}
+              </button>
+              <div>
+                <b>{priceText(e)}</b>
+                {chargeText(e) && <span>{chargeText(e)}</span>}
+                {canBook && e.remaining <= 20 && (
+                  <span className="evh-few">Only {e.remaining} left</span>
+                )}
+              </div>
+              <button
+                type="button"
+                className="evh-share"
+                onClick={() => void share()}
+                aria-label="Share this show"
+              >
+                <Icon name="share" />
               </button>
             </div>
           </div>
@@ -230,7 +202,6 @@ export function EventPage() {
         <ul className="facts">
           {facts.map((f) => (
             <li key={f.label} className="fact">
-              <Icon name={f.icon} />
               <span>{f.label}</span>
               <b>{f.value}</b>
             </li>
@@ -271,30 +242,33 @@ export function EventPage() {
                   </li>
                 ))}
               </ul>
+              {chargeText(e) && (
+                <p className="tier-note">
+                  {e.charge.mode === 'FIXED'
+                    ? `${chargeText(e)} on each paid ticket`
+                    : chargeText(e)}
+                  , set by the organiser. You see the full amount before you pay.
+                </p>
+              )}
             </section>
           </div>
           <aside className="evb-side">
             <section className="evp-sec evp-venue">
               <h2>Venue</h2>
-              <div className="venue-card">
-                <span className="venue-pin" aria-hidden="true">
-                  <Icon name="pin" />
-                </span>
-                <p>
-                  <b>{e.venue}</b>
-                  {e.city && <span>{e.city}</span>}
-                </p>
-                <a
-                  className="cta ghost"
-                  href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                    `${e.venue} ${e.city}`,
-                  )}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  Directions
-                </a>
-              </div>
+              <p className="venue-name">
+                {e.venue}
+                {e.city && <span>{e.city}</span>}
+              </p>
+              <a
+                className="cta ghost"
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                  `${e.venue} ${e.city}`,
+                )}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Directions
+              </a>
             </section>
             <p className="evp-org">Presented by {e.organiserName}</p>
           </aside>
@@ -304,7 +278,7 @@ export function EventPage() {
       <div className="mbar" role="region" aria-label="Book">
         <div>
           <b>{priceText(e)}</b>
-          <span>{showDay(e.startsAt)}</span>
+          <span>{chargeText(e) ?? showDay(e.startsAt)}</span>
         </div>
         <button type="button" className="cta" disabled={!canBook} onClick={() => setBooking(true)}>
           {cta}

@@ -3,6 +3,13 @@ import { PAYMENT_PROVIDERS } from '@et/shared';
 
 const bool = z.enum(['true', 'false', '1', '0']).transform((v) => v === 'true' || v === '1');
 
+/** An empty value in .env ("SMTP_PASSWORD=") means "not set". */
+const optionalText = z
+  .string()
+  .trim()
+  .optional()
+  .transform((v) => v || undefined);
+
 const schema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -19,8 +26,18 @@ const schema = z
     RAZORPAY_WEBHOOK_SECRET: z.string().optional(),
     WHATSAPP_PROVIDER: z.enum(['console', 'cloud-api', 'qr']).default('console'),
     /** qr only: pause between messages, and the per-number daily cap. */
-    WHATSAPP_MIN_GAP_SECONDS: z.coerce.number().min(0).default(5),
+    WHATSAPP_MIN_GAP_SECONDS: z.coerce.number().min(0).default(10),
     WHATSAPP_DAILY_LIMIT: z.coerce.number().int().positive().default(200),
+    /** Mail account that sends tickets and password links. Email is off until both are set. */
+    SMTP_USER: optionalText,
+    SMTP_PASSWORD: optionalText,
+    SMTP_HOST: z.string().default('smtp.gmail.com'),
+    SMTP_PORT: z.coerce.number().int().positive().default(465),
+    /** Shown on the policy pages and in the footer. */
+    BUSINESS_NAME: optionalText,
+    BUSINESS_PHONE: optionalText,
+    BUSINESS_EMAIL: optionalText,
+    BUSINESS_ADDRESS: optionalText,
     WHATSAPP_TOKEN: z.string().optional(),
     WHATSAPP_PHONE_NUMBER_ID: z.string().optional(),
     WHATSAPP_COUNTRY_CODE: z

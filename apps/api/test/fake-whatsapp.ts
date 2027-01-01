@@ -1,6 +1,7 @@
 import type {
   ConnectionUpdate,
   SocketFactory,
+  TicketRequest,
   WaSocket,
 } from '../src/integrations/whatsapp/qr/types';
 
@@ -16,6 +17,14 @@ export class FakeSocket implements WaSocket {
 
   onUpdate(listener: (update: ConnectionUpdate) => void): void {
     this.listener = listener;
+  }
+  private requestListener: ((request: TicketRequest) => void) | null = null;
+  onTicketRequest(listener: (request: TicketRequest) => void): void {
+    this.requestListener = listener;
+  }
+  /** A buyer writes to this number. */
+  emitRequest(request: TicketRequest): void {
+    this.requestListener?.(request);
   }
   emit(update: ConnectionUpdate): void {
     this.listener?.(update);

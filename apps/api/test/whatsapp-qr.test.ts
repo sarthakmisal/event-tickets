@@ -211,7 +211,7 @@ describe('two servers on one database', () => {
   const server = (holder: string) => {
     const { factory: f, sockets: s } = fakeSocketFactory();
     const qr = createQrWhatsApp({
-      store: createAuthStore(ctx.db),
+      store: createAuthStore(ctx.db, ctx.env.APP_SECRET),
       createSocket: f,
       log: createLogger('silent'),
       minGapMs: 0,
@@ -256,7 +256,7 @@ describe('outbox with a linked number', () => {
 
 describe('auth store', () => {
   it('saves a pairing-sized batch of keys in one go', async () => {
-    const store = createAuthStore(ctx.db);
+    const store = createAuthStore(ctx.db, ctx.env.APP_SECRET);
     const auth = await store.load('bulk');
     const keys = Object.fromEntries(
       Array.from({ length: 1000 }, (_, i) => [
@@ -275,7 +275,7 @@ describe('auth store', () => {
   });
 
   it('a restart right after pairing reads the just-saved credentials, not stale ones', async () => {
-    const store = createAuthStore(ctx.db);
+    const store = createAuthStore(ctx.db, ctx.env.APP_SECRET);
     const first = await store.load('pair');
     first.state.creds.registered = true;
     void first.saveCreds(); // Baileys does not wait for this
@@ -289,7 +289,7 @@ describe('auth store', () => {
   });
 
   it('round-trips signal keys including binary buffers, and cascades on clear', async () => {
-    const store = createAuthStore(ctx.db);
+    const store = createAuthStore(ctx.db, ctx.env.APP_SECRET);
     const auth = await store.load('probe');
     const key = { private: Buffer.from([1, 2, 3]), public: Buffer.from([4, 5, 6]) };
     await auth.state.keys.set({ 'pre-key': { '7': key } });

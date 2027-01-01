@@ -104,7 +104,7 @@ export async function setup(
   };
 }
 
-type Method = 'get' | 'post' | 'patch' | 'put';
+type Method = 'get' | 'post' | 'patch' | 'put' | 'delete';
 
 /** A cookie-carrying HTTP client that always sends the CSRF header. */
 export function client(app: Express) {
@@ -118,6 +118,7 @@ export function client(app: Express) {
     post: (url: string, body: object = {}) => call('post', url, body),
     patch: (url: string, body: object = {}) => call('patch', url, body),
     put: (url: string, body: object = {}) => call('put', url, body),
+    delete: (url: string) => call('delete', url),
     /** Raw upload (posters): same cookies and CSRF header. */
     upload: (url: string, bytes: Buffer, type: string) =>
       agent.post(url).set('X-Requested-With', 'fetch').set('Content-Type', type).send(bytes),
@@ -137,12 +138,19 @@ export const inDays = (days: number): string =>
 /** Organiser creates and publishes an event; returns its id. */
 export async function publishEvent(
   organiser: Client,
-  fields: { title?: string; pricePaise?: number; capacity?: number } = {},
+  fields: {
+    title?: string;
+    pricePaise?: number;
+    capacity?: number;
+    startsAt?: string;
+    charge?: { mode: string; value: number };
+  } = {},
 ): Promise<string> {
   const created = await organiser.post('/api/events', {
     title: fields.title ?? 'Test Event',
     venue: 'Test Venue',
-    startsAt: inDays(3),
+    startsAt: fields.startsAt ?? inDays(3),
+    charge: fields.charge,
     pricePaise: fields.pricePaise ?? 50_000,
     capacity: fields.capacity ?? 10,
   });
@@ -158,6 +166,7 @@ export async function publishEvent(
 export const booking = (quantity = 1, extra: object = {}) => ({
   customerName: 'Test Customer',
   customerPhone: '9876500000',
+  whatsappConsent: true,
   quantity,
   ...extra,
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Button, Field, Input, Pill, QrImage, useToast } from '../../components/ui';
 import { api } from '../../lib/api';
+import { fmtDateTime, fmtPhone } from '../../lib/format';
 import { errorMessage, useQuery } from '../../lib/hooks';
 
 /** Link a WhatsApp number by scanning a QR, like WhatsApp Web. Hidden when the server does not offer it. */
@@ -46,18 +47,43 @@ export function WhatsAppCard() {
           <h2>{owner ? 'Platform WhatsApp number' : 'Your WhatsApp number'}</h2>
           <p className="hint">
             {wa.state === 'CONNECTED'
-              ? `Ticket confirmations are sent from +${wa.phone ?? ''}.`
+              ? `Tickets are sent from ${fmtPhone(wa.phone ?? '')}. A new number sends at most 20 messages on its first day and more each day after.`
               : owner
-                ? 'Link a number to send ticket confirmations automatically. Use a dedicated SIM, not a personal number.'
+                ? 'Link a number to send tickets automatically. Use a separate SIM, not a personal number: WhatsApp can restrict numbers that send automatically.'
                 : wa.fallbackConnected
                   ? 'Until you link your own number, confirmations go out from the platform number.'
-                  : 'Link your own number to send ticket confirmations automatically.'}
+                  : 'Link your own number to send tickets automatically. Use a separate SIM, not a personal number: WhatsApp can restrict numbers that send automatically.'}
           </p>
         </div>
         <Pill tone={tone}>{label}</Pill>
       </div>
 
       {wa.error && wa.state === 'DISCONNECTED' && <p className="err wa-pad">{wa.error}</p>}
+
+      {wa.onHold.map((h) => (
+        <div key={h.organiserId ?? 'platform'} className="wa-pad wa-hold">
+          <p className="err">
+            {owner ? `${h.name}: ` : ''}WhatsApp restricted{' '}
+            {h.phone ? fmtPhone(h.phone) : 'the number'} on {fmtDateTime(h.since)}. Its messages are
+            on hold until another number is linked. Buyers can still open their tickets on the
+            booking page.
+          </p>
+          {owner && h.organiserId && (
+            <Button
+              size="sm"
+              busy={busy}
+              onClick={() =>
+                void run(
+                  () => api.whatsapp.releaseHold(h.organiserId!),
+                  'Waiting messages will go from the platform number',
+                )
+              }
+            >
+              Send from platform number
+            </Button>
+          )}
+        </div>
+      ))}
 
       {wa.state === 'QR' && wa.qr && (
         <div className="wa-qr">

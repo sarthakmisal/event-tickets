@@ -1,11 +1,11 @@
 import { BufferJSON, initAuthCreds, proto } from '@whiskeysockets/baileys';
 import type { SignalDataTypeMap } from '@whiskeysockets/baileys';
+import { whatsappDailyLimit } from '@et/shared';
 import { sql } from 'kysely';
 import type { Db } from '../../../db/schema';
+import { createSecretBox } from '../../../shared/crypto';
 import type { AuthHandle } from './types';
 
-const encode = (value: unknown) => JSON.stringify(value, BufferJSON.replacer);
-const decode = <T>(text: string): T => JSON.parse(text, BufferJSON.reviver) as T;
 /** Rows per INSERT; pairing writes hundreds of keys at once and the database may be far away. */
 const CHUNK = 200;
 
@@ -15,8 +15,31 @@ const chunks = <T>(items: T[]): T[][] => {
   return out;
 };
 
-/** Baileys auth state (credentials + signal keys) persisted in Postgres, so restarts keep the link. */
-export function createAuthStore(db: Db) {
+/** Calendar day in India, so the daily limit resets at local midnight. */
+const indianDay = (at: Date) =>
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(at);
+
+export interface SendSlot {
+  ok: boolean;
+  /** Today's limit for this number. */
+  limit: number;
+}
+
+export interface Restriction {
+  ownerKey: string;
+  phone: string | null;
+  since: Date;
+}
+
+/**
+ * Baileys auth state (credentials + signal keys) persisted in Postgres, so restarts keep the link.
+ * Whoever holds these keys can use the number, so they are encrypted with a key from APP_SECRET.
+ */
+export function createAuthStore(db: Db, secret: string) {
+  const box = createSecretBox(secret, 'whatsapp-session');
+  const encode = (value: unknown) => box.seal(JSON.stringify(value, BufferJSON.replacer));
+  const decode = <T>(text: string): T => JSON.parse(box.open(text), BufferJSON.reviver) as T;
+
   // Baileys fires credential/key saves without waiting for them, and WhatsApp restarts the socket right
   // after a QR scan. Writes are queued per number, and load/clear wait for them, so the restarted socket
   // never reads stale credentials (which would show a new QR although the phone already linked).
@@ -32,6 +55,17 @@ export function createAuthStore(db: Db) {
   const settled = async (ownerKey: string) => {
     await pending.get(ownerKey);
   };
+
+  /** First time we see this number: remember when. Returns when it was first linked. */
+  async function rememberNumber(phone: string): Promise<Date> {
+    const row = await db
+      .insertInto('whatsapp_numbers')
+      .values({ phone })
+      .onConflict((oc) => oc.column('phone').doUpdateSet({ phone }))
+      .returning('first_linked_at')
+      .executeTakeFirstOrThrow();
+    return row.first_linked_at;
+  }
 
   return {
     async load(ownerKey: string): Promise<AuthHandle> {
@@ -133,6 +167,92 @@ export function createAuthStore(db: Db) {
         .set({ registered: true, phone })
         .where('owner_key', '=', ownerKey)
         .execute();
+      if (phone) await rememberNumber(phone);
+      await this.clearRestriction(ownerKey);
+    },
+
+    /**
+     * Counts one message against today's limit of this number. In the database, and per number rather
+     * than per link, so neither a restart nor linking again gives extra messages.
+     */
+    async takeSendSlot(phone: string, now: Date, fullLimit: number): Promise<SendSlot> {
+      const linkedAt = await rememberNumber(phone);
+      const days = Math.floor((now.getTime() - linkedAt.getTime()) / 86_400_000);
+      const limit = whatsappDailyLimit(days, fullLimit);
+      const row = await db
+        .insertInto('whatsapp_usage')
+        .values({ phone, day: indianDay(now), sent: 1 })
+        .onConflict((oc) =>
+          oc
+            .columns(['phone', 'day'])
+            .doUpdateSet({ sent: sql<number>`whatsapp_usage.sent + 1` })
+            .where('whatsapp_usage.sent', '<', limit),
+        )
+        .returning('sent')
+        .executeTakeFirst();
+      return { ok: row !== undefined, limit };
+    },
+
+    /** WhatsApp restricted the number: hold its messages, and start slowly if it ever comes back. */
+    async markRestricted(ownerKey: string, phone: string | null): Promise<void> {
+      await db
+        .insertInto('whatsapp_restrictions')
+        .values({ owner_key: ownerKey, phone })
+        .onConflict((oc) =>
+          oc.column('owner_key').doUpdateSet({ phone, restricted_at: sql<Date>`now()` }),
+        )
+        .execute();
+      if (phone) {
+        await db
+          .updateTable('whatsapp_numbers')
+          .set({ first_linked_at: sql<Date>`now()` })
+          .where('phone', '=', phone)
+          .execute();
+      }
+    },
+
+    async clearRestriction(ownerKey: string): Promise<void> {
+      await db.deleteFrom('whatsapp_restrictions').where('owner_key', '=', ownerKey).execute();
+    },
+
+    async restrictions(): Promise<Restriction[]> {
+      const rows = await db.selectFrom('whatsapp_restrictions').selectAll().execute();
+      return rows.map((r) => ({ ownerKey: r.owner_key, phone: r.phone, since: r.restricted_at }));
+    },
+
+    /** Encrypts sessions stored before encryption was added. Safe to run on every start. */
+    async encryptStored(): Promise<void> {
+      const sessions = await db
+        .selectFrom('whatsapp_sessions')
+        .select(['owner_key', 'creds'])
+        .where('creds', 'not like', 'enc1:%')
+        .execute();
+      for (const s of sessions) {
+        await db
+          .updateTable('whatsapp_sessions')
+          .set({ creds: box.seal(s.creds) })
+          .where('owner_key', '=', s.owner_key)
+          .where('creds', '=', s.creds)
+          .execute();
+      }
+      for (;;) {
+        const keys = await db
+          .selectFrom('whatsapp_auth_keys')
+          .selectAll()
+          .where('value', 'not like', 'enc1:%')
+          .limit(CHUNK)
+          .execute();
+        if (!keys.length) return;
+        await db
+          .insertInto('whatsapp_auth_keys')
+          .values(keys.map((k) => ({ ...k, value: box.seal(k.value) })))
+          .onConflict((oc) =>
+            oc
+              .columns(['owner_key', 'type', 'id'])
+              .doUpdateSet({ value: (eb) => eb.ref('excluded.value') }),
+          )
+          .execute();
+      }
     },
 
     /** Forgets the link entirely (keys cascade). */

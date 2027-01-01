@@ -36,6 +36,12 @@ export const fromLocalInput = (value: string) => new Date(`${value}:00+05:30`).t
 export const percent = (part: number, whole: number) =>
   whole === 0 ? 0 : Math.min(100, Math.round((part / whole) * 100));
 
+/** "+91 98765 43210" from a number stored with its country code. */
+export const fmtPhone = (phone: string) => {
+  const local = phone.slice(-10);
+  return `+${phone.slice(0, -10) || '91'} ${local.slice(0, 5)} ${local.slice(5)}`;
+};
+
 /** Free "click to chat" link: opens WhatsApp (Web/app) with the message pre-filled; the sender just presses send. */
-export const whatsappLink = (phone10: string, text: string) =>
-  `https://wa.me/91${phone10}?text=${encodeURIComponent(text)}`;
+export const whatsappLink = (phone: string, text: string) =>
+  `https://wa.me/${phone.length === 10 ? `91${phone}` : phone}?text=${encodeURIComponent(text)}`;

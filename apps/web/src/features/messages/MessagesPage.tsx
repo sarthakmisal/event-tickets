@@ -1,17 +1,16 @@
+import { useState } from 'react';
 import { MESSAGE_STATUSES } from '@et/shared';
 import { MessageStatusPill } from '../../components/status';
-import { Button, Empty, LoadState, PageHead, useToast } from '../../components/ui';
+import { Button, Empty, LoadState, PageHead, Pager, useToast } from '../../components/ui';
 import { api } from '../../lib/api';
-import { fmtDateTime, whatsappLink } from '../../lib/format';
+import { fmtDateTime, fmtPhone, whatsappLink } from '../../lib/format';
 import { errorMessage, useQuery } from '../../lib/hooks';
 import { WhatsAppCard } from './WhatsAppCard';
 
 export function MessagesPage() {
   const toast = useToast();
-  const messages = useQuery(() => api.messages.list(), [], 5000);
-  const counts = Object.fromEntries(
-    MESSAGE_STATUSES.map((s) => [s, messages.data?.filter((m) => m.status === s).length ?? 0]),
-  );
+  const [page, setPage] = useState(1);
+  const messages = useQuery(() => api.messages.list(page), [page], 15_000);
 
   async function resend(id: string) {
     try {
@@ -26,21 +25,24 @@ export function MessagesPage() {
   return (
     <>
       <PageHead
-        eyebrow="Customers"
         title="WhatsApp messages"
-        sub="Ticket confirmations are queued after payment. If no number is connected, press “Open in WhatsApp” to send one yourself."
+        sub="Tickets go out after payment when the buyer agreed. “Not requested” means the buyer has not asked for WhatsApp; their tickets are on the booking page."
       />
       <WhatsAppCard />
       <div className="seg" style={{ alignSelf: 'flex-start' }}>
         {MESSAGE_STATUSES.filter((s) => s !== 'SENDING').map((s) => (
           <button key={s} type="button" aria-pressed="false" style={{ cursor: 'default' }}>
-            {s.charAt(0) + s.slice(1).toLowerCase()}
-            <span className="ct">{counts[s]}</span>
+            {s === 'AWAITING' ? 'Not requested' : s.charAt(0) + s.slice(1).toLowerCase()}
+            <span className="ct">{messages.data?.counts[s] ?? 0}</span>
           </button>
         ))}
       </div>
       <div className="card">
-        <LoadState loading={messages.loading} error={messages.error} onRetry={messages.reload} />
+        <LoadState
+          loading={messages.loading && !messages.data}
+          error={messages.error}
+          onRetry={messages.reload}
+        />
         {messages.data && (
           <div className="tbl stack-tbl">
             <table>
@@ -54,10 +56,10 @@ export function MessagesPage() {
                 </tr>
               </thead>
               <tbody>
-                {messages.data.map((m) => (
+                {messages.data.messages.map((m) => (
                   <tr key={m.id}>
                     <td data-label="To" className="num">
-                      +91 {m.toPhone}
+                      {fmtPhone(m.toPhone)}
                     </td>
                     <td className="full" style={{ maxWidth: 380 }}>
                       <span
@@ -72,7 +74,7 @@ export function MessagesPage() {
                       </span>
                       {m.lastError && (
                         <span className="cell-sub" style={{ color: 'var(--bad)' }}>
-                          {m.lastError} · attempt {m.attempts}
+                          {m.lastError}, attempt {m.attempts}
                         </span>
                       )}
                     </td>
@@ -82,14 +84,16 @@ export function MessagesPage() {
                     <td data-label="When">{fmtDateTime(m.sentAt ?? m.createdAt)}</td>
                     <td className="r">
                       <div className="row-actions">
-                        <a
-                          className="btn sm"
-                          href={whatsappLink(m.toPhone, m.body)}
-                          target="_blank"
-                          rel="noreferrer"
-                        >
-                          Open in WhatsApp
-                        </a>
+                        {m.status !== 'AWAITING' && (
+                          <a
+                            className="btn sm"
+                            href={whatsappLink(m.toPhone, m.body)}
+                            target="_blank"
+                            rel="noreferrer"
+                          >
+                            Open in WhatsApp
+                          </a>
+                        )}
                         {(m.status === 'FAILED' || m.status === 'SENT') && (
                           <Button size="sm" onClick={() => void resend(m.id)}>
                             Resend
@@ -101,9 +105,10 @@ export function MessagesPage() {
                 ))}
               </tbody>
             </table>
-            {messages.data.length === 0 && (
-              <Empty title="No messages yet">They appear when a booking is paid.</Empty>
+            {messages.data.messages.length === 0 && (
+              <Empty title="No messages yet">They appear when a booking is confirmed.</Empty>
             )}
+            <Pager info={messages.data} onPage={setPage} />
           </div>
         )}
       </div>

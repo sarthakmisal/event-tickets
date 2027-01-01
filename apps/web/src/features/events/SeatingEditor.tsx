@@ -297,7 +297,7 @@ export function SeatingEditor({ event, onSaved }: { event: EventDto; onSaved: ()
         <table className="tier-table">
           <thead>
             <tr>
-              <th style={{ width: 44 }}>Colour</th>
+              <th style={{ width: 64 }}>Colour</th>
               <th>Ticket type</th>
               <th style={{ width: 120 }}>Price (₹)</th>
               <th style={{ width: 120 }}>{mode === 'GENERAL' ? 'Tickets' : 'Seats'}</th>

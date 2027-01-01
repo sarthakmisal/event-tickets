@@ -9,8 +9,7 @@ import {
 } from 'react';
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import QRCode from 'qrcode';
-import { hueOf, initials } from '../lib/format';
+import { initials } from '../lib/format';
 import { Icon } from './Icon';
 
 /* ---------- toasts ---------- */
@@ -85,7 +84,12 @@ export function Modal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
     document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
+    // The page behind stays where it is.
+    document.body.classList.add('no-scroll');
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.classList.remove('no-scroll');
+    };
   }, [onClose]);
   // Portalled to <body>: an animated ancestor would otherwise make `position: fixed` relative to it.
   return createPortal(
@@ -146,6 +150,50 @@ export const Input = forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTML
   },
 );
 
+/** A password box with an eye to show what was typed. */
+export function PasswordInput(props: React.InputHTMLAttributes<HTMLInputElement>) {
+  const [shown, setShown] = useState(false);
+  return (
+    <div className="pw">
+      <Input {...props} type={shown ? 'text' : 'password'} />
+      <button
+        type="button"
+        onClick={() => setShown(!shown)}
+        aria-label={shown ? 'Hide password' : 'Show password'}
+        aria-pressed={shown}
+      >
+        <Icon name={shown ? 'eyeOff' : 'eye'} />
+      </button>
+    </div>
+  );
+}
+
+/** "26–50 of 134" with previous / next. Hidden when everything fits on one page. */
+export function Pager({
+  info,
+  onPage,
+}: {
+  info: { total: number; page: number; pageSize: number } | undefined;
+  onPage: (page: number) => void;
+}) {
+  if (!info || (info.total <= info.pageSize && info.page === 1)) return null;
+  const from = (info.page - 1) * info.pageSize + 1;
+  const to = Math.min(info.total, info.page * info.pageSize);
+  return (
+    <nav className="pager" aria-label="Pages">
+      <span className="num">
+        {from > info.total ? `0 of ${info.total}` : `${from}–${to} of ${info.total}`}
+      </span>
+      <Button size="sm" disabled={info.page <= 1} onClick={() => onPage(info.page - 1)}>
+        Previous
+      </Button>
+      <Button size="sm" disabled={to >= info.total} onClick={() => onPage(info.page + 1)}>
+        Next
+      </Button>
+    </nav>
+  );
+}
+
 export function Select(props: React.SelectHTMLAttributes<HTMLSelectElement>) {
   return <select id={useFieldId()} {...props} />;
 }
@@ -176,11 +224,7 @@ export function Pill({
 
 export function Avatar({ name }: { name: string }) {
   return (
-    <span
-      className="avatar"
-      style={{ '--h': hueOf(name) } as React.CSSProperties}
-      aria-hidden="true"
-    >
+    <span className="avatar" aria-hidden="true">
       {initials(name)}
     </span>
   );
@@ -196,13 +240,11 @@ export function Empty({ title, children }: { title: string; children?: ReactNode
 }
 
 export function PageHead({
-  eyebrow,
   title,
   sub,
   back,
   children,
 }: {
-  eyebrow?: string;
   title: string;
   sub?: string;
   back?: ReactNode;
@@ -212,7 +254,6 @@ export function PageHead({
     <div className="page-head">
       <div>
         {back}
-        {eyebrow && <div className="eyebrow">{eyebrow}</div>}
         <h1>{title}</h1>
         {sub && <p className="sub">{sub}</p>}
       </div>
@@ -261,9 +302,12 @@ export function QrImage({
   const [src, setSrc] = useState('');
   useEffect(() => {
     let live = true;
-    void QRCode.toDataURL(value, { width: size * 2, margin: 0, errorCorrectionLevel: 'M' }).then(
-      (url) => live && setSrc(url),
-    );
+    // Its own small file, fetched only by pages that show a QR.
+    void import('qrcode')
+      .then((m) =>
+        m.default.toDataURL(value, { width: size * 2, margin: 0, errorCorrectionLevel: 'M' }),
+      )
+      .then((url) => live && setSrc(url));
     return () => {
       live = false;
     };

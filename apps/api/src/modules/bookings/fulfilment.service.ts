@@ -1,6 +1,13 @@
-import { formatINR, MESSAGE_TEMPLATES, renderTemplate, splitCommission } from '@et/shared';
+import {
+  formatINR,
+  generateTicketCode,
+  MESSAGE_TEMPLATES,
+  renderTemplate,
+  splitCommission,
+} from '@et/shared';
 import type { Executor } from '../../db/schema';
 import type { Clock } from '../../shared/clock';
+import { randomIntBelow } from '../../shared/crypto';
 import type { EventRow } from '../events/events.repository';
 import { messagesRepository } from '../messaging/messages.repository';
 import { ticketsRepository } from '../tickets/tickets.repository';
@@ -21,12 +28,6 @@ export function describeItems(lines: LineRow[]): string {
 }
 import type { BookingRow } from './bookings.repository';
 
-const when = new Intl.DateTimeFormat('en-IN', {
-  dateStyle: 'medium',
-  timeStyle: 'short',
-  timeZone: 'Asia/Kolkata',
-});
-
 /**
  * The single place where a booking becomes PAID: splits the commission, issues tickets and
  * queues the WhatsApp message. Used by free bookings and by the payments service once money is captured.
@@ -39,8 +40,9 @@ export function createFulfilmentService(clock: Clock, webUrl: string) {
   /** Must run inside the transaction that holds the event and booking row locks. */
   async function fulfil(trx: Executor, event: EventRow, booking: BookingRow): Promise<void> {
     const now = clock();
+    // Commission is on the ticket price only. The organiser's own charges on top stay with them.
     const { platformFeePaise, organiserSharePaise } = splitCommission(
-      booking.amount_paise,
+      booking.amount_paise - booking.charge_paise,
       event.commission_bps,
     );
     await bookingsRepository(trx).update(booking.id, {
@@ -48,7 +50,7 @@ export function createFulfilmentService(clock: Clock, webUrl: string) {
       paid_at: now,
       hold_expires_at: null,
       platform_fee_paise: platformFeePaise,
-      organiser_share_paise: organiserSharePaise,
+      organiser_share_paise: organiserSharePaise + booking.charge_paise,
     });
     const lines = (await linesRepository(trx).listByBookingIds([booking.id])).get(booking.id) ?? [];
     const tickets = await ticketsRepository(trx).issue(
@@ -61,17 +63,25 @@ export function createFulfilmentService(clock: Clock, webUrl: string) {
         position: i,
       })),
     );
+    // A printed cash ticket sold without a number has nowhere to be sent.
+    if (!booking.customer_phone) return;
     await messagesRepository(trx).enqueue({
       booking_id: booking.id,
       template: 'BOOKING_CONFIRMED',
+      // Sent unasked only to a buyer who agreed and paid. Free bookings can carry anybody's number,
+      // so those wait until the buyer asks from their own WhatsApp (see messaging.service).
+      // At the counter the organiser has the buyer in front of them, so a tick is enough.
+      status:
+        booking.whatsapp_consent && (booking.amount_paise > 0 || booking.source === 'CASH')
+          ? 'QUEUED'
+          : 'AWAITING',
+      request_code: generateTicketCode(randomIntBelow),
       to_phone: `91${booking.customer_phone}`,
       body: renderTemplate(MESSAGE_TEMPLATES.BOOKING_CONFIRMED, {
         name: booking.customer_name,
         event: event.title,
         items: describeItems(lines),
         amount: booking.amount_paise === 0 ? 'Free' : formatINR(booking.amount_paise),
-        when: when.format(event.starts_at),
-        venue: event.venue,
         link: `${webUrl.replace(/\/$/, '')}/b/${booking.id}?t=${booking.access_token}`,
       }),
       ticket_codes: JSON.stringify(tickets.map((t) => t.code)),

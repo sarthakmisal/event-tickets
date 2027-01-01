@@ -3,10 +3,10 @@ import { hostname } from 'node:os';
 import type { Logger } from '../../../shared/logger';
 import { WhatsAppUnavailableError } from '../provider';
 import type { WhatsAppProvider } from '../provider';
-import type { AuthStore } from './auth-store';
+import type { AuthStore, Restriction } from './auth-store';
 import { WhatsAppSession } from './session';
 import type { SessionOptions } from './session';
-import type { SessionSnapshot, SocketFactory } from './types';
+import type { SessionSnapshot, SocketFactory, TicketRequest } from './types';
 
 /** Owner key of the platform's own number, used when an organiser has not linked theirs. */
 export const PLATFORM_KEY = 'platform';
@@ -26,6 +26,7 @@ export interface QrWhatsAppDeps {
 /** All linked numbers (platform + one per organiser) and the provider that routes messages to them. */
 export function createQrWhatsApp(deps: QrWhatsAppDeps) {
   const sessions = new Map<string, WhatsAppSession>();
+  let requestHandler: ((ownerKey: string, request: TicketRequest) => void) | null = null;
   const options: SessionOptions = {
     minGapMs: deps.minGapMs,
     jitterMs: Math.round(deps.minGapMs * 0.8),
@@ -40,6 +41,7 @@ export function createQrWhatsApp(deps: QrWhatsAppDeps) {
     sleep: realSleep,
     now: () => new Date(),
     random: Math.random,
+    onTicketRequest: (ownerKey, request) => requestHandler?.(ownerKey, request),
     ...deps.overrides,
   };
 
@@ -54,25 +56,64 @@ export function createQrWhatsApp(deps: QrWhatsAppDeps) {
 
   const provider: WhatsAppProvider = {
     name: 'qr',
-    async send({ toPhone, body, senderKey, image }) {
-      const keys = [...new Set([senderKey, PLATFORM_KEY])].filter((k): k is string => !!k);
-      const ready = keys.map(session).find((s) => s.isConnected());
-      if (!ready) throw new WhatsAppUnavailableError('WhatsApp number is not connected');
-      await ready.send(toPhone, body, image ? await image.png() : undefined);
+    async send({ toPhone, body, senderKey, image, replyJid }) {
+      // An answer must come from the number the buyer wrote to.
+      const sender = replyJid
+        ? session(senderKey ?? PLATFORM_KEY)
+        : await senderFor(senderKey ?? PLATFORM_KEY);
+      if (!sender?.isConnected()) {
+        throw new WhatsAppUnavailableError('WhatsApp number is not connected');
+      }
+      const png = image ? await image.png() : undefined;
+      await sender.send(replyJid ? { jid: replyJid } : toPhone, body, png);
     },
   };
+
+  /**
+   * The organiser's own number, else the platform's. If WhatsApp restricted the organiser's number,
+   * its messages wait: moving them to the platform number would put every other organiser at risk.
+   */
+  async function senderFor(key: string): Promise<WhatsAppSession | null> {
+    const own = session(key);
+    if (own.isConnected()) return own;
+    if (key === PLATFORM_KEY) return null;
+    if ((await deps.store.restrictions()).some((r) => r.ownerKey === key)) {
+      throw new WhatsAppUnavailableError(
+        'On hold: WhatsApp restricted this organiser’s number. Link another number to continue',
+      );
+    }
+    const platform = session(PLATFORM_KEY);
+    return platform.isConnected() ? platform : null;
+  }
 
   return {
     provider,
 
     /** Reconnects every number that was linked before the restart. */
     async startSaved(): Promise<void> {
+      await deps.store.encryptStored();
       for (const key of await deps.store.listRegistered()) {
         await session(key)
           .start()
           .catch((err) => deps.log.error({ err, key }, 'whatsapp resume failed'));
       }
     },
+
+    /** Called with every ticket request a buyer sends to one of the linked numbers. */
+    onTicketRequest(handler: (ownerKey: string, request: TicketRequest) => void): void {
+      requestHandler = handler;
+    },
+
+    /** The number a buyer should write to for this organiser's tickets, if one can answer now. */
+    async numberFor(key: string): Promise<string | null> {
+      const sender = await senderFor(key).catch(() => null);
+      return sender?.snapshot().phone ?? null;
+    },
+
+    restrictions: (): Promise<Restriction[]> => deps.store.restrictions(),
+
+    /** Lets an organiser's held messages go out from the platform number after all. */
+    releaseHold: (key: string): Promise<void> => deps.store.clearRestriction(key),
 
     snapshot(key: string): SessionSnapshot {
       return session(key).snapshot();

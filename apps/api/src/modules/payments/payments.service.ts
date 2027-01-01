@@ -13,6 +13,7 @@ import type { FulfilmentService } from '../bookings/fulfilment.service';
 import { bookingsRepository } from '../bookings/bookings.repository';
 import { canStillHonour } from '../bookings/inventory';
 import { eventsRepository } from '../events/events.repository';
+import { messagesRepository } from '../messaging/messages.repository';
 import { ticketsRepository } from '../tickets/tickets.repository';
 import { OPEN_PAYMENT_STATUSES, paymentsRepository } from './payments.repository';
 import type { PaymentRow } from './payments.repository';
@@ -292,6 +293,7 @@ export function createPaymentsService(deps: {
       hold_expires_at: null,
     });
     await ticketsRepository(trx).voidForBooking(bookingId);
+    await messagesRepository(trx).dropPending({ bookingId });
   }
 
   async function applyRefund(

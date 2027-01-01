@@ -1,5 +1,5 @@
 import { requestedCount, sellableSeats, seatLabel } from '@et/shared';
-import type { CreateBookingInput } from '@et/shared';
+import type { TicketChoice } from '@et/shared';
 import type { Insertable } from 'kysely';
 import type { BookingLinesTable, Executor } from '../../db/schema';
 import { AppError, badRequest } from '../../shared/errors';
@@ -19,7 +19,7 @@ const soldOut = (message: string, field = 'quantity') =>
 export async function reserveLines(
   trx: Executor,
   event: EventRow,
-  input: CreateBookingInput,
+  input: TicketChoice,
   now: Date,
 ): Promise<LineDraft[]> {
   const repo = tiersRepository(trx);

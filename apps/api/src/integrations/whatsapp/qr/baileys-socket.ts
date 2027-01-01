@@ -4,6 +4,7 @@ import makeWASocket, {
   makeCacheableSignalKeyStore,
 } from '@whiskeysockets/baileys';
 import type { WAVersion } from '@whiskeysockets/baileys';
+import { extractTicketRequest } from '@et/shared';
 import type { ConnectionUpdate, SocketFactory } from './types';
 
 let cachedVersion: { version: WAVersion; at: number } | null = null;
@@ -67,6 +68,19 @@ export const createBaileysSocket: SocketFactory = async (auth, log) => {
           if (code !== undefined) update.closeCode = code;
         }
         if (update.qr || update.connection) listener(update);
+      });
+    },
+    onTicketRequest(listener) {
+      // This is a real person's WhatsApp: everything except a ticket request is dropped right here,
+      // never logged or stored. 'append' covers requests that arrived while we were restarting.
+      sock.ev.on('messages.upsert', ({ messages }) => {
+        for (const m of messages) {
+          const jid = m.key.remoteJid;
+          if (!jid || m.key.fromMe || !/@(s\.whatsapp\.net|lid)$/.test(jid)) continue;
+          const text = m.message?.conversation ?? m.message?.extendedTextMessage?.text ?? '';
+          const code = extractTicketRequest(text);
+          if (code) listener({ jid, code });
+        }
       });
     },
     async resolve(phoneDigits) {

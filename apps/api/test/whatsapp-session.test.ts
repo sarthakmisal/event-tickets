@@ -13,13 +13,23 @@ const log = createLogger('silent');
 
 /** In-memory stand-in for the Postgres store, including the lease (shared between "servers"). */
 function memoryStore(registered: boolean, lease: { holder: string | null; until: number }) {
-  const calls = { clear: 0, releases: 0, failLease: false };
+  const calls = { clear: 0, releases: 0, failLease: false, restricted: 0 };
+  const sent = new Map<string, number>();
   const store = {
     load: async () => ({
       state: { creds: { registered }, keys: {} },
       saveCreds: async () => undefined,
     }),
     markRegistered: async () => undefined,
+    markRestricted: async () => {
+      calls.restricted += 1;
+    },
+    takeSendSlot: async (phone: string, now: Date, limit: number) => {
+      const key = `${phone} ${now.toISOString().slice(0, 10)}`;
+      const count = (sent.get(key) ?? 0) + 1;
+      if (count <= limit) sent.set(key, count);
+      return { ok: count <= limit, limit };
+    },
     clear: async () => {
       calls.clear += 1;
       lease.holder = null;

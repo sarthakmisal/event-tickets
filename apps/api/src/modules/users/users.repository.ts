@@ -1,10 +1,21 @@
+import { sql } from 'kysely';
 import type { Insertable, Selectable, Updateable } from 'kysely';
+import type { Role } from '@et/shared';
 import type { Executor, UsersTable } from '../../db/schema';
+import { scanCounts } from '../gate/scan-logs.repository';
 
 export type UserRow = Selectable<UsersTable>;
 export type UserWithOrg = UserRow & {
   organiser_name: string | null;
   organiser_active: boolean | null;
+  organiser_commission_bps: number | null;
+};
+
+export type PersonRow = UserWithOrg & {
+  entries: number;
+  exits: number;
+  rejected: number;
+  last_scan_at: Date | null;
 };
 
 const withOrg = (db: Executor) =>
@@ -12,7 +23,11 @@ const withOrg = (db: Executor) =>
     .selectFrom('users as u')
     .leftJoin('organisers as o', 'o.id', 'u.organiser_id')
     .selectAll('u')
-    .select(['o.name as organiser_name', 'o.active as organiser_active']);
+    .select([
+      'o.name as organiser_name',
+      'o.active as organiser_active',
+      'o.commission_bps as organiser_commission_bps',
+    ]);
 
 export const usersRepository = (db: Executor) => ({
   findById(id: string): Promise<UserWithOrg | undefined> {
@@ -57,9 +72,28 @@ export const usersRepository = (db: Executor) => ({
       .then(() => undefined);
   },
 
-  listGateStaff(organiserId: string | null): Promise<UserWithOrg[]> {
-    let query = withOrg(db).where('u.role', '=', 'GATE_STAFF').orderBy('u.created_at', 'desc');
-    if (organiserId) query = query.where('u.organiser_id', '=', organiserId);
+  /** People with what they did at the gates, newest first. */
+  listPeople(filter: { organiserId: string | null; roles: Role[] }): Promise<PersonRow[]> {
+    let query = withOrg(db)
+      .leftJoinLateral(
+        (eb) =>
+          eb
+            .selectFrom('scan_logs as s')
+            .select([...scanCounts])
+            .whereRef('s.scanned_by', '=', 'u.id')
+            .as('g'),
+        (join) => join.onTrue(),
+      )
+      .select((eb) => [
+        eb.fn.coalesce('g.entries', sql<number>`0`).as('entries'),
+        eb.fn.coalesce('g.exits', sql<number>`0`).as('exits'),
+        eb.fn.coalesce('g.rejected', sql<number>`0`).as('rejected'),
+        'g.last_scan_at',
+      ])
+      .where('u.role', 'in', filter.roles)
+      .orderBy('u.created_at', 'desc')
+      .orderBy('u.id');
+    if (filter.organiserId) query = query.where('u.organiser_id', '=', filter.organiserId);
     return query.execute();
   },
 });

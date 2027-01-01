@@ -1,4 +1,5 @@
 import { BPS_DENOMINATOR } from './constants';
+import type { ChargeMode } from './constants';
 
 export interface CommissionSplit {
   platformFeePaise: number;
@@ -9,6 +10,20 @@ export interface CommissionSplit {
 export function splitCommission(amountPaise: number, commissionBps: number): CommissionSplit {
   const platformFeePaise = Math.round((amountPaise * commissionBps) / BPS_DENOMINATOR);
   return { platformFeePaise, organiserSharePaise: amountPaise - platformFeePaise };
+}
+
+export interface TicketCharge {
+  mode: ChargeMode;
+  /** Paise per ticket (FIXED) or basis points of the ticket price (PERCENT). */
+  value: number;
+}
+
+/** Platform charges on one ticket. A free ticket stays free. */
+export function chargeOn(pricePaise: number, charge: TicketCharge): number {
+  if (pricePaise === 0) return 0;
+  if (charge.mode === 'FIXED') return charge.value;
+  if (charge.mode === 'PERCENT') return Math.round((pricePaise * charge.value) / BPS_DENOMINATOR);
+  return 0;
 }
 
 export function formatINR(paise: number): string {

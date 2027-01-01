@@ -12,6 +12,10 @@ export function createOrganisersRouter(service: OrganisersService) {
     res.json({ organisers: await service.list() });
   });
 
+  router.get('/:id', async (req, res) => {
+    res.json(await service.detail(idParam(req)));
+  });
+
   router.post('/', async (req, res) => {
     const organiser = await service.create(parseBody(createOrganiserSchema, req.body));
     res.status(201).json({ organiser });

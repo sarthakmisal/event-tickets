@@ -1,11 +1,14 @@
 import { pathToFileURL } from 'node:url';
-import { Migrator } from 'kysely';
+import { Migrator } from 'kysely/migration';
 import type { Db } from './schema';
 import * as init from './migrations/001_init';
 import * as whatsappSessions from './migrations/002_whatsapp_sessions';
 import * as whatsappLease from './migrations/003_whatsapp_lease';
 import * as paymentLifecycle from './migrations/004_payment_lifecycle';
 import * as catalogueSeating from './migrations/005_catalogue_seating';
+import * as accessSafety from './migrations/006_access_and_whatsapp_safety';
+import * as cashPayouts from './migrations/007_cash_payouts_history';
+import * as chargesRequests from './migrations/008_charges_payout_requests';
 
 export function createMigrator(db: Db): Migrator {
   return new Migrator({
@@ -17,6 +20,9 @@ export function createMigrator(db: Db): Migrator {
         '003_whatsapp_lease': whatsappLease,
         '004_payment_lifecycle': paymentLifecycle,
         '005_catalogue_seating': catalogueSeating,
+        '006_access_and_whatsapp_safety': accessSafety,
+        '007_cash_payouts_history': cashPayouts,
+        '008_charges_payout_requests': chargesRequests,
       }),
     },
   });

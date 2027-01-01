@@ -3,6 +3,9 @@ import { NavLink, Outlet } from 'react-router-dom';
 import type { Role } from '@et/shared';
 import { Icon } from '../components/Icon';
 import type { IconName } from '../components/Icon';
+import { ChangePasswordDialog } from '../features/auth/PasswordPages';
+import { Mark } from '../components/Theatre';
+import { BRAND } from '../lib/brand';
 import { Avatar } from '../components/ui';
 import { useAuth, useUser } from './auth';
 
@@ -33,6 +36,13 @@ const NAV: NavItem[] = [
     roles: ['OWNER', 'ORGANISER'],
   },
   {
+    to: '/admin/bookings',
+    label: 'Bookings',
+    short: 'Bookings',
+    icon: 'ticket',
+    roles: ['OWNER', 'ORGANISER'],
+  },
+  {
     to: '/admin/gate',
     label: 'Gate scan',
     short: 'Scan',
@@ -44,6 +54,14 @@ const NAV: NavItem[] = [
     label: 'Gate staff',
     short: 'Staff',
     icon: 'users',
+    roles: ['ORGANISER'],
+  },
+  { to: '/admin/team', label: 'People', short: 'People', icon: 'users', roles: ['OWNER'] },
+  {
+    to: '/admin/payouts',
+    label: 'Payouts',
+    short: 'Payouts',
+    icon: 'rupee',
     roles: ['OWNER', 'ORGANISER'],
   },
   {
@@ -73,6 +91,7 @@ export function Shell() {
   const user = useUser();
   const { logout } = useAuth();
   const [open, setOpen] = useState(false);
+  const [changing, setChanging] = useState(false);
   const items = NAV.filter((n) => n.roles.includes(user.role));
   const close = () => setOpen(false);
 
@@ -81,11 +100,9 @@ export function Shell() {
       <div className={`app ${open ? 'menu-open' : ''}`}>
         <aside className="sidebar" aria-label="Main navigation">
           <div className="brand">
-            <span className="mark">
-              <Icon name="logoMark" />
-            </span>
+            <Mark />
             <div>
-              <b>Event Tickets</b>
+              <b>{BRAND}</b>
               <small>{user.organiserName ?? 'Platform'}</small>
             </div>
           </div>
@@ -103,6 +120,15 @@ export function Shell() {
               <b>{user.name}</b>
               <small>{ROLE_LABEL[user.role]}</small>
             </div>
+            <button
+              className="icon-btn"
+              type="button"
+              onClick={() => setChanging(true)}
+              aria-label="Change password"
+              title="Change password"
+            >
+              <Icon name="key" />
+            </button>
             <button
               className="icon-btn"
               type="button"
@@ -124,10 +150,8 @@ export function Shell() {
         <div className="backdrop" onClick={close} />
         <div style={{ minWidth: 0 }}>
           <header className="topbar">
-            <span className="mark">
-              <Icon name="logoMark" />
-            </span>
-            <b>Event Tickets</b>
+            <Mark />
+            <b>{BRAND}</b>
             <button
               className="icon-btn"
               type="button"
@@ -144,19 +168,23 @@ export function Shell() {
           </main>
         </div>
       </div>
-      <nav className="bottom-nav" aria-label="Quick navigation">
-        {items.slice(0, 5).map((n) => (
-          <NavLink
-            key={n.to}
-            to={n.to}
-            end={n.end}
-            className={({ isActive }) => `bn ${isActive ? 'active' : ''}`}
-          >
-            <Icon name={n.icon} />
-            {n.short}
-          </NavLink>
-        ))}
-      </nav>
+      {changing && <ChangePasswordDialog onClose={() => setChanging(false)} />}
+      {/* gate staff have one page, so a bar with one button would only take space */}
+      {items.length > 1 && (
+        <nav className="bottom-nav" aria-label="Quick navigation">
+          {items.slice(0, 5).map((n) => (
+            <NavLink
+              key={n.to}
+              to={n.to}
+              end={n.end}
+              className={({ isActive }) => `bn ${isActive ? 'active' : ''}`}
+            >
+              <Icon name={n.icon} />
+              {n.short}
+            </NavLink>
+          ))}
+        </nav>
+      )}
     </>
   );
 }

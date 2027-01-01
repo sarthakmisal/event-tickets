@@ -95,7 +95,8 @@ describe('gate check-in / check-out', () => {
 
   it('blocks entry once the event is cancelled', async () => {
     const { eventId, codes } = await paidTickets(1);
-    await organiser.patch(`/api/events/${eventId}`, { status: 'CANCELLED' });
+    const owner = await client(ctx.app).login(OWNER);
+    await owner.patch(`/api/events/${eventId}`, { status: 'CANCELLED' });
     expect(await scan(gate, codes[0]!, 'ENTRY')).toMatchObject({
       ok: false,
       reason: 'EVENT_NOT_ACTIVE',

@@ -3,7 +3,9 @@ import type { PointerEvent } from 'react';
 import type { TicketDto } from '@et/shared';
 import { Icon } from '../../components/Icon';
 import { QrImage } from '../../components/ui';
+import { BRAND } from '../../lib/brand';
 import { ticketLink } from '../../lib/config';
+import { Poster } from './Poster';
 import { showDay, showTime } from './when';
 
 interface PassEvent {
@@ -12,6 +14,8 @@ interface PassEvent {
   city?: string;
   startsAt: string;
   posterUrl: string | null;
+  id: string;
+  category: string;
 }
 
 /** "Stalls · G-10" / "G-10" → the three boxes printed on a theatre ticket. */
@@ -73,10 +77,9 @@ export function Pass({
       aria-label={`Ticket for ${ticket.attendeeName}`}
     >
       <div className="pass-top">
-        {event.posterUrl && <img className="pass-bg" src={event.posterUrl} alt="" />}
         <div className="pass-row">
           <span className="pass-brand">
-            <Icon name="ticket" /> Admit one
+            <Icon name="ticket" /> {BRAND}
           </span>
           {total !== undefined && total > 1 && index !== undefined && (
             <span className="pass-count">
@@ -84,7 +87,10 @@ export function Pass({
             </span>
           )}
         </div>
-        <h3 className="pass-title">{event.title}</h3>
+        <div className="pass-head">
+          <h3 className="pass-title">{event.title}</h3>
+          <Poster event={event} className="pass-art" />
+        </div>
         <dl className="pass-when">
           <div>
             <dt>Date</dt>

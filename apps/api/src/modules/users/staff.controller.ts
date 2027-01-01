@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { z } from 'zod';
-import { createStaffSchema } from '@et/shared';
+import { createStaffSchema, setPasswordSchema } from '@et/shared';
 import { idParam, parseBody } from '../../shared/http';
 import { actorOf, requireRole } from '../auth/auth.middleware';
 import type { StaffService } from './staff.service';
@@ -18,6 +18,16 @@ export function createStaffRouter(service: StaffService) {
   router.post('/', async (req, res) => {
     const staff = await service.create(actorOf(req), parseBody(createStaffSchema, req.body));
     res.status(201).json({ staff });
+  });
+
+  router.post('/:id/reset-code', async (req, res) => {
+    res.status(201).json(await service.createResetCode(actorOf(req), idParam(req)));
+  });
+
+  router.post('/:id/password', requireRole('OWNER'), async (req, res) => {
+    const { password } = parseBody(setPasswordSchema, req.body);
+    await service.setPassword(idParam(req), password);
+    res.json({ ok: true });
   });
 
   router.patch('/:id', async (req, res) => {

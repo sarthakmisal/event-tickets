@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Icon } from '../../components/Icon';
 import { EventStatusPill } from '../../components/status';
-import { Empty, LoadState, PageHead, useToast } from '../../components/ui';
+import { Empty, LoadState, PageHead, Pager, useToast } from '../../components/ui';
 import { Button } from '../../components/ui';
 import { useUser } from '../../app/auth';
 import { api } from '../../lib/api';
@@ -14,16 +14,13 @@ export function EventsPage() {
   const user = useUser();
   const navigate = useNavigate();
   const toast = useToast();
-  const events = useQuery(() => api.events.list(), []);
+  const [page, setPage] = useState(1);
+  const events = useQuery(() => api.events.list(page), [page]);
   const [creating, setCreating] = useState(false);
 
   return (
     <>
-      <PageHead
-        eyebrow="Manage"
-        title="Events"
-        sub="Create an event, publish it, and share the booking link."
-      >
+      <PageHead title="Events" sub="Create an event, publish it, and share the booking link.">
         {user.role === 'ORGANISER' && (
           <Button variant="primary" onClick={() => setCreating(true)}>
             <Icon name="plus" />
@@ -32,7 +29,11 @@ export function EventsPage() {
         )}
       </PageHead>
       <div className="card">
-        <LoadState loading={events.loading} error={events.error} onRetry={events.reload} />
+        <LoadState
+          loading={events.loading && !events.data}
+          error={events.error}
+          onRetry={events.reload}
+        />
         {events.data && (
           <div className="tbl stack-tbl">
             <table>
@@ -46,14 +47,14 @@ export function EventsPage() {
                 </tr>
               </thead>
               <tbody>
-                {events.data.map((e) => (
+                {events.data.events.map((e) => (
                   <tr key={e.id}>
                     <td className="full">
                       <Link className="ev-name" to={`/admin/events/${e.id}`}>
                         {e.title}
                       </Link>
                       <span className="cell-sub">
-                        {user.role === 'OWNER' ? `${e.organiserName} · ` : ''}
+                        {user.role === 'OWNER' ? `${e.organiserName}, ` : ''}
                         {e.venue}
                       </span>
                     </td>
@@ -70,19 +71,25 @@ export function EventsPage() {
                       </div>
                     </td>
                     <td data-label="Status">
-                      <EventStatusPill status={e.status} />
+                      <EventStatusPill event={e} />
+                      {e.cancelRequestedAt && (
+                        <span className="cell-sub" style={{ color: 'var(--warn)' }}>
+                          Cancellation requested
+                        </span>
+                      )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            {events.data.length === 0 && (
+            {events.data.events.length === 0 && (
               <Empty title="No events yet">
                 {user.role === 'ORGANISER'
                   ? 'Create your first event.'
                   : 'Organisers have not created any events.'}
               </Empty>
             )}
+            <Pager info={events.data} onPage={setPage} />
           </div>
         )}
       </div>

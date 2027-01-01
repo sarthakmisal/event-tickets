@@ -1,20 +1,27 @@
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import type { EventStatus } from '@et/shared';
-import { bpsToPercent } from '@et/shared';
+import { bpsToPercent, isEventOver } from '@et/shared';
 import { Icon } from '../../components/Icon';
+import { EventStatusPill } from '../../components/status';
 import {
-  paymentNote,
-  BookingStatusPill,
-  EventStatusPill,
-  TicketStatePill,
-} from '../../components/status';
-import { Button, Empty, LoadState, Modal, PageHead, QrImage, useToast } from '../../components/ui';
+  Button,
+  Empty,
+  LoadState,
+  Modal,
+  PageHead,
+  Pager,
+  QrImage,
+  useToast,
+} from '../../components/ui';
 import { useUser } from '../../app/auth';
 import { api } from '../../lib/api';
 import { eventLink } from '../../lib/config';
 import { fmtDateTime, formatINR } from '../../lib/format';
 import { errorMessage, useQuery } from '../../lib/hooks';
+import { BookingsTable } from '../bookings/BookingsTable';
+import { EventGate } from './EventGate';
+import { EventHistory } from './EventHistory';
 import { EventForm } from './EventForm';
 import { SeatingEditor } from './SeatingEditor';
 
@@ -22,12 +29,17 @@ export function EventDetailPage() {
   const { id = '' } = useParams();
   const user = useUser();
   const toast = useToast();
-  const event = useQuery(() => api.events.get(id), [id], 6000);
-  const bookings = useQuery(() => api.bookings.list(id), [id], 6000);
+  const event = useQuery(() => api.events.get(id), [id], 15_000);
+  const [page, setPage] = useState(1);
+  const bookings = useQuery(() => api.bookings.list({ eventId: id, page }), [id, page], 15_000);
   const [editing, setEditing] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [busy, setBusy] = useState(false);
   const e = event.data;
+  const reloadAll = () => {
+    event.reload();
+    bookings.reload();
+  };
 
   async function setStatus(status: EventStatus) {
     setBusy(true);
@@ -50,6 +62,26 @@ export function EventDetailPage() {
     }
   }
 
+  async function requestCancel(requested: boolean) {
+    setBusy(true);
+    try {
+      await api.events.requestCancel(id, requested);
+      toast(
+        requested
+          ? 'Sent to the platform owner'
+          : user.role === 'OWNER'
+            ? 'Request declined'
+            : 'Request withdrawn',
+      );
+      event.reload();
+    } catch (err) {
+      toast(errorMessage(err), 'bad');
+    } finally {
+      setBusy(false);
+      setConfirmCancel(false);
+    }
+  }
+
   async function setFeatured(featured: boolean) {
     setBusy(true);
     try {
@@ -64,9 +96,13 @@ export function EventDetailPage() {
   }
 
   const link = eventLink(id);
-  const paid = bookings.data?.filter((b) => b.status === 'PAID') ?? [];
-  const gross = paid.reduce((n, b) => n + b.amountPaise, 0);
-  const share = paid.reduce((n, b) => n + b.organiserSharePaise, 0);
+  const owner = user.role === 'OWNER';
+  /** Once people have paid (or are paying), only the owner can cancel; the organiser asks. */
+  const over =
+    !!e && isEventOver(new Date(e.startsAt), e.endsAt ? new Date(e.endsAt) : null, new Date());
+  /** A finished event with sales is a record; only the owner can still change it. */
+  const locked = !owner && over && (e?.sold ?? 0) > 0;
+  const mustAsk = !owner && !!e && e.sold + e.held > 0;
 
   return (
     <>
@@ -77,13 +113,16 @@ export function EventDetailPage() {
             Events
           </Link>
         }
-        eyebrow={e?.organiserName}
         title={e?.title ?? 'Event'}
-        sub={e ? `${fmtDateTime(e.startsAt)} · ${e.venue}` : undefined}
+        sub={
+          e
+            ? `${fmtDateTime(e.startsAt)}, ${e.venue}${owner ? `. By ${e.organiserName}` : ''}`
+            : undefined
+        }
       >
         {e && (
           <div className="form-actions">
-            <EventStatusPill status={e.status} />
+            <EventStatusPill event={e} />
             {user.role === 'OWNER' && e.status !== 'CANCELLED' && (
               <Button
                 size="sm"
@@ -95,7 +134,18 @@ export function EventDetailPage() {
                 {e.featured ? 'Remove from spotlight' : 'Spotlight'}
               </Button>
             )}
-            {e.status !== 'CANCELLED' && (
+            {e.status === 'PUBLISHED' && !owner && !over && (
+              <Link className="btn sm primary" to={`/admin/events/${id}/sell`}>
+                Sell for cash
+              </Link>
+            )}
+            {e.sold > 0 && (
+              <a className="btn sm" href={api.bookings.guestListUrl(id)} download>
+                <Icon name="download" />
+                Guest list
+              </a>
+            )}
+            {e.status !== 'CANCELLED' && !locked && (
               <Button size="sm" onClick={() => setEditing(true)}>
                 Edit
               </Button>
@@ -115,18 +165,31 @@ export function EventDetailPage() {
                 Unpublish
               </Button>
             )}
-            {e.status !== 'CANCELLED' && (
+            {e.status !== 'CANCELLED' && !locked && !(mustAsk && e.cancelRequestedAt) && (
               <Button size="sm" variant="danger" onClick={() => setConfirmCancel(true)}>
-                Cancel event
+                {mustAsk ? 'Request cancellation' : 'Cancel event'}
               </Button>
             )}
           </div>
         )}
       </PageHead>
+      {e?.cancelRequestedAt && (
+        <div className="banner">
+          <Icon name="calendar" />
+          <span style={{ flex: '1 1 220px' }}>
+            {owner
+              ? `${e.organiserName} asked to cancel this event. Approve with “Cancel event”; every buyer is then refunded.`
+              : 'You asked the platform owner to cancel this event. It stays on sale until they decide.'}
+          </span>
+          <Button size="sm" busy={busy} onClick={() => void requestCancel(false)}>
+            {owner ? 'Decline' : 'Withdraw'}
+          </Button>
+        </div>
+      )}
       <LoadState loading={event.loading} error={event.error} onRetry={event.reload} />
       {e && (
         <div className="kpis">
-          <div className="card kpi">
+          <div className="kpi">
             <span className="kpi-label">Sold</span>
             <div className="kpi-value num">
               {e.sold}
@@ -136,105 +199,47 @@ export function EventDetailPage() {
               {e.held > 0 ? `${e.held} held while paying` : `${e.remaining} left`}
             </div>
           </div>
-          <div className="card kpi">
+          <div className="kpi">
             <span className="kpi-label">Inside now</span>
             <div className="kpi-value num">{e.inside}</div>
             <div className="kpi-sub">Entry scanned, exit not yet</div>
           </div>
-          <div className="card kpi">
+          <div className="kpi">
             <span className="kpi-label">Gross</span>
-            <div className="kpi-value num">{formatINR(gross)}</div>
+            <div className="kpi-value num">{formatINR(e.sales.grossPaise)}</div>
             <div className="kpi-sub">
               {e.pricePaise === 0 && e.tiers.length <= 1
                 ? 'Free event'
                 : `${e.tiers.length > 1 ? 'From ' : ''}${formatINR(e.pricePaise)} per ticket`}
+              {e.sales.cashPaise > 0 && `, ${formatINR(e.sales.cashPaise)} in cash`}
+              {e.sales.chargesPaise > 0 && `, ${formatINR(e.sales.chargesPaise)} platform charges`}
             </div>
           </div>
-          <div className="card kpi">
-            <span className="kpi-label">{user.role === 'OWNER' ? 'Commission' : 'Your share'}</span>
+          <div className="kpi">
+            <span className="kpi-label">{owner ? 'Commission' : 'Your share'}</span>
             <div className="kpi-value num">
-              {formatINR(user.role === 'OWNER' ? gross - share : share)}
+              {formatINR(owner ? e.sales.platformFeePaise : e.sales.organiserSharePaise)}
             </div>
             <div className="kpi-sub">{bpsToPercent(e.commissionBps)}% commission on this event</div>
           </div>
         </div>
       )}
-      {e && <SeatingEditor event={e} onSaved={() => event.reload()} />}
+      {e && !locked && <SeatingEditor event={e} onSaved={() => event.reload()} />}
       <div className="split">
         <div className="card">
           <div className="card-head">
             <h2>Bookings</h2>
-            <span className="hint">{paid.length} paid</span>
+            <span className="hint">{e ? `${e.sales.paidBookings} paid` : ''}</span>
           </div>
-          <div className="tbl stack-tbl">
-            <table>
-              <thead>
-                <tr>
-                  <th>Customer</th>
-                  <th>Qty</th>
-                  <th>Amount</th>
-                  <th>Status</th>
-                  <th>Tickets</th>
-                </tr>
-              </thead>
-              <tbody>
-                {bookings.data?.map((b) => (
-                  <tr key={b.id}>
-                    <td className="full">
-                      <b>{b.customerName}</b>
-                      <span className="cell-sub">
-                        {b.customerPhone} · {fmtDateTime(b.createdAt)}
-                      </span>
-                    </td>
-                    <td data-label="Tickets">
-                      <span className="num">{b.quantity}</span>
-                      {b.items.length > 0 && (
-                        <span className="cell-sub">
-                          {[...new Set(b.items.map((i) => i.tierName))].join(', ')}
-                        </span>
-                      )}
-                    </td>
-                    <td data-label="Amount" className="num">
-                      {b.amountPaise === 0 ? 'Free' : formatINR(b.amountPaise)}
-                    </td>
-                    <td data-label="Status">
-                      <BookingStatusPill status={b.status} />
-                      {(() => {
-                        const note = paymentNote(b);
-                        return note ? (
-                          <span
-                            className="cell-sub"
-                            style={note.tone === 'bad' ? { color: 'var(--bad)' } : undefined}
-                          >
-                            {note.text}
-                          </span>
-                        ) : null;
-                      })()}
-                    </td>
-                    <td data-label="Tickets" className="full">
-                      {b.tickets.map((t) => (
-                        <div
-                          key={t.id}
-                          style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}
-                        >
-                          <code className="vchip">{t.code}</code>
-                          {t.seatLabel && (
-                            <span className="cell-sub" style={{ whiteSpace: 'nowrap' }}>
-                              {t.seatLabel.split(' · ').pop()}
-                            </span>
-                          )}
-                          <TicketStatePill state={t.state} />
-                        </div>
-                      ))}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {bookings.data?.length === 0 && (
-              <Empty title="No bookings yet">Share the booking link to start selling.</Empty>
-            )}
-          </div>
+          {bookings.data && (
+            <>
+              <BookingsTable bookings={bookings.data.bookings} onChanged={reloadAll} />
+              {bookings.data.bookings.length === 0 && (
+                <Empty title="No bookings yet">Share the booking link to start selling.</Empty>
+              )}
+              <Pager info={bookings.data} onPage={setPage} />
+            </>
+          )}
         </div>
         <div className="card qr-card">
           <b>Booking link</b>
@@ -261,6 +266,8 @@ export function EventDetailPage() {
           )}
         </div>
       </div>
+      {e && <EventGate eventId={id} />}
+      {owner && <EventHistory eventId={id} />}
       {editing && e && (
         <EventForm
           event={e}
@@ -274,15 +281,23 @@ export function EventDetailPage() {
         />
       )}
       {confirmCancel && (
-        <Modal title="Cancel this event?" onClose={() => setConfirmCancel(false)}>
+        <Modal
+          title={mustAsk ? 'Ask to cancel this event?' : 'Cancel this event?'}
+          onClose={() => setConfirmCancel(false)}
+        >
           <p className="sub">
-            Sales stop, all tickets become void and paid bookings are flagged for refund. This
-            cannot be undone.
+            {mustAsk
+              ? 'Tickets are already sold, so the platform owner decides. If they approve, sales stop, all tickets become void and every buyer is refunded.'
+              : 'Sales stop, all tickets become void and every paid booking is refunded. This cannot be undone.'}
           </p>
           <div className="row">
             <Button onClick={() => setConfirmCancel(false)}>Keep event</Button>
-            <Button variant="danger" busy={busy} onClick={() => void setStatus('CANCELLED')}>
-              Cancel event
+            <Button
+              variant="danger"
+              busy={busy}
+              onClick={() => void (mustAsk ? requestCancel(true) : setStatus('CANCELLED'))}
+            >
+              {mustAsk ? 'Send request' : 'Cancel event'}
             </Button>
           </div>
         </Modal>

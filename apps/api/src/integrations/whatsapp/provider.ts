@@ -14,6 +14,8 @@ export interface WhatsAppMessage {
   body: string;
   /** The organiser the message belongs to; providers with per-organiser numbers use it. */
   senderKey?: string;
+  /** Answer in this chat, from exactly the number in `senderKey` (the buyer wrote to it). */
+  replyJid?: string;
   image?: WhatsAppImage;
 }
 

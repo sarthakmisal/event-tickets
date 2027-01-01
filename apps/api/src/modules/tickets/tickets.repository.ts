@@ -7,6 +7,7 @@ import { randomIntBelow } from '../../shared/crypto';
 export type TicketRow = Selectable<TicketsTable>;
 export type TicketWithEvent = TicketRow & {
   event_title: string;
+  event_category: string;
   event_status: 'DRAFT' | 'PUBLISHED' | 'CANCELLED';
   event_venue: string;
   event_starts_at: Date;
@@ -72,6 +73,7 @@ export const ticketsRepository = (db: Executor) => ({
       .selectAll('t')
       .select([
         'e.title as event_title',
+        'e.category as event_category',
         'e.status as event_status',
         'e.venue as event_venue',
         'e.starts_at as event_starts_at',
@@ -109,6 +111,17 @@ export const ticketsRepository = (db: Executor) => ({
       .set({ state: 'VOID', updated_at: new Date() })
       .where('booking_id', '=', bookingId)
       .execute();
+  },
+
+  /** Voids a booking's tickets only if none was ever scanned in. Run inside a transaction. */
+  async voidUnused(bookingId: string, count: number): Promise<boolean> {
+    const result = await db
+      .updateTable('tickets')
+      .set({ state: 'VOID', updated_at: new Date() })
+      .where('booking_id', '=', bookingId)
+      .where('state', '=', 'ISSUED')
+      .executeTakeFirst();
+    return Number(result.numUpdatedRows) === count;
   },
 
   async voidForEvent(eventId: string): Promise<void> {

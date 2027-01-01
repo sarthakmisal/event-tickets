@@ -1,0 +1,187 @@
+/* ==========================================================================
+   House colours: wine and gold on near-black or white. Shared by the site, sign-in and the panel.
+   ========================================================================== */
+:root {
+  --velvet: #6d1039;
+  --velvet-hi: #8a1a4c;
+  --velvet-deep: #1a0810;
+  --velvet-ink: #13060c;
+  --brass: #d8a546;
+  --brass-hi: #f2cd84;
+  --on-velvet: #fbf3f5;
+  --on-velvet-2: #c9b1ba;
+  --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+.mark {
+  flex: none;
+  display: block;
+}
+
+/* Moving between pages: the poster travels, the rest cross-fades. Browsers without it just navigate. */
+::view-transition-group(poster) {
+  animation-duration: 0.42s;
+  animation-timing-function: cubic-bezier(0.22, 0.8, 0.24, 1);
+}
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 0.22s;
+}
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* After payment the curtain opens on the tickets, once. The only curtain in the app. */
+.curtain {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  overflow: hidden;
+  pointer-events: none;
+}
+.curtain i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 50.5%;
+  background:
+    linear-gradient(180deg, rgba(20, 2, 9, 0.35), transparent 30% 70%, rgba(20, 2, 9, 0.5)),
+    repeating-linear-gradient(
+      90deg,
+      #3d0a20 0,
+      #6d1039 14px,
+      #8f2350 24px,
+      #64103a 34px,
+      #3d0a20 48px
+    );
+}
+.curtain i:first-child {
+  left: 0;
+}
+.curtain i:nth-child(2) {
+  right: 0;
+}
+.curtain span {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  color: var(--brass-hi);
+}
+.curtain span .ico {
+  width: 40px;
+  height: 40px;
+  fill: currentColor;
+}
+.curtain.is-open i {
+  animation: curtain-left 1.1s cubic-bezier(0.7, 0, 0.2, 1) 0.4s forwards;
+}
+.curtain.is-open i:nth-child(2) {
+  animation-name: curtain-right;
+}
+.curtain.is-open span {
+  animation: bells-off 0.25s ease 0.25s forwards;
+}
+@keyframes curtain-left {
+  to {
+    transform: translateX(-102%);
+  }
+}
+@keyframes curtain-right {
+  to {
+    transform: translateX(102%);
+  }
+}
+@keyframes bells-off {
+  to {
+    opacity: 0;
+  }
+}
+
+/* Sign-in: a wall of show prints on one side, the form on the other; a strip of them on phones */
+.door {
+  min-height: 100dvh;
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  background: var(--surface);
+}
+.door-wall {
+  position: sticky;
+  top: 0;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--velvet-ink);
+  padding: 12px 0 12px 12px;
+}
+.door-tiles {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.door-tiles .poster {
+  border-radius: 14px;
+  min-height: 0;
+}
+.door-form {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  padding: 40px 24px;
+}
+.door-card {
+  width: min(380px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.door-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  margin-bottom: 12px;
+  font: 600 19px/1 var(--font-display);
+  letter-spacing: -0.02em;
+}
+.door-brand .mark {
+  width: 36px;
+  height: 36px;
+}
+.door-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+.door-links .link {
+  min-height: 44px;
+}
+@media (max-width: 860px) {
+  .door {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .door-wall {
+    position: static;
+    height: clamp(110px, 24vh, 190px);
+    padding: 0;
+  }
+  .door-tiles {
+    grid-template-columns: repeat(9, 27%);
+    grid-template-rows: 100%;
+    gap: 6px;
+  }
+  .door-tiles .poster {
+    border-radius: 0;
+  }
+  .door-form {
+    align-content: start;
+    padding-top: 32px;
+  }
+}

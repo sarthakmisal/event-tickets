@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
-import { Icon } from '../../components/Icon';
-import { Button, Field, Input } from '../../components/ui';
+import { Door } from '../../components/Theatre';
+import { Button, Field, Input, PasswordInput } from '../../components/ui';
 import { useAuth } from '../../app/auth';
 import { errorMessage } from '../../lib/hooks';
 
@@ -31,17 +31,12 @@ export function LoginPage() {
   }
 
   return (
-    <div className="login-wrap">
-      <form className="card login-card" onSubmit={(e) => void submit(e)}>
-        <div className="brand" style={{ padding: 0 }}>
-          <span className="mark">
-            <Icon name="logoMark" />
-          </span>
-          <div>
-            <b style={{ color: 'var(--ink)' }}>Event Tickets</b>
-            <small style={{ color: 'var(--muted)' }}>Sign in to your panel</small>
-          </div>
-        </div>
+    <Door>
+      <div>
+        <h1>Sign in</h1>
+        <p className="sub">For organisers and gate staff.</p>
+      </div>
+      <form className="stack" onSubmit={(e) => void submit(e)}>
         <Field label="Phone or email">
           <Input
             value={id}
@@ -52,8 +47,7 @@ export function LoginPage() {
           />
         </Field>
         <Field label="Password" error={error}>
-          <Input
-            type="password"
+          <PasswordInput
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
@@ -62,10 +56,15 @@ export function LoginPage() {
         <Button variant="primary" busy={busy} type="submit" disabled={!id || !password}>
           Sign in
         </Button>
-        <Link className="link" to="/">
-          Looking to buy tickets? Browse events →
-        </Link>
       </form>
-    </div>
+      <div className="door-links">
+        <Link className="link" to="/forgot-password">
+          Forgot password?
+        </Link>
+        <Link className="link" to="/">
+          Buy tickets instead
+        </Link>
+      </div>
+    </Door>
   );
 }

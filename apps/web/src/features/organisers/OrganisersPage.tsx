@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { OrganiserDto } from '@et/shared';
 import { bpsToPercent, createOrganiserSchema, percentToBps } from '@et/shared';
+import { Link } from 'react-router-dom';
 import { Icon } from '../../components/Icon';
 import {
   Avatar,
@@ -11,6 +12,7 @@ import {
   LoadState,
   Modal,
   PageHead,
+  PasswordInput,
   Pill,
   useToast,
 } from '../../components/ui';
@@ -81,8 +83,7 @@ function OrganiserForm({ onDone, onClose }: { onDone: () => void; onClose: () =>
           note="They can change it after signing in"
           error={err('password')}
         >
-          <Input
-            type="password"
+          <PasswordInput
             value={f.password}
             onChange={set('password')}
             autoComplete="new-password"
@@ -100,7 +101,7 @@ function OrganiserForm({ onDone, onClose }: { onDone: () => void; onClose: () =>
   );
 }
 
-function CommissionForm({
+export function CommissionForm({
   organiser,
   onDone,
   onClose,
@@ -167,7 +168,6 @@ export function OrganisersPage() {
   return (
     <>
       <PageHead
-        eyebrow="Platform"
         title="Organisers"
         sub="People you have appointed to run events. Each has a login and a commission rate."
       >
@@ -179,7 +179,7 @@ export function OrganisersPage() {
       <div className="card">
         <LoadState loading={list.loading} error={list.error} onRetry={list.reload} />
         {list.data && (
-          <div className="tbl stack-tbl">
+          <div className="tbl stack-tbl wide">
             <table>
               <thead>
                 <tr>
@@ -197,9 +197,13 @@ export function OrganisersPage() {
                       <div className="person">
                         <Avatar name={o.name} />
                         <div>
-                          <b>{o.name}</b>
+                          <b>
+                            <Link className="ev-name" to={`/admin/organisers/${o.id}`}>
+                              {o.name}
+                            </Link>
+                          </b>
                           <small>
-                            {o.phone} · {o.email}
+                            {o.phone}, {o.email}
                           </small>
                         </div>
                       </div>
@@ -217,6 +221,9 @@ export function OrganisersPage() {
                     </td>
                     <td className="r full">
                       <div className="row-actions">
+                        <Link className="btn sm" to={`/admin/organisers/${o.id}`}>
+                          Open
+                        </Link>
                         <Button size="sm" onClick={() => setEditing(o)}>
                           Commission
                         </Button>

@@ -1,10 +1,11 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { z } from 'zod';
-import { confirmPaymentSchema, createBookingSchema } from '@et/shared';
+import { confirmPaymentSchema, createBookingSchema, emailTicketsSchema } from '@et/shared';
 import { idParam, parseBody } from '../../shared/http';
 import type { BookingsService } from '../bookings/bookings.service';
 import type { EventsService } from '../events/events.service';
+import type { SiteInfoDto } from '@et/shared';
 import type { TicketsService } from '../tickets/tickets.service';
 
 const tokenQuery = z.object({ t: z.string().min(10).max(100) });
@@ -13,6 +14,7 @@ interface PublicDeps {
   events: EventsService;
   bookings: BookingsService;
   tickets: TicketsService;
+  site: SiteInfoDto;
   /** Present only with the mock payment provider, for the development checkout. */
   mockPay?: (
     orderId: string,
@@ -30,6 +32,7 @@ export function createPublicRouter({
   events,
   bookings,
   tickets,
+  site,
   mockPay,
   limitRequests,
 }: PublicDeps) {
@@ -41,6 +44,19 @@ export function createPublicRouter({
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: { error: { code: 'RATE_LIMITED', message: 'Too many requests, slow down' } },
+  });
+
+  // Every email leaves from the business's own account, so one visitor may only ask for a few.
+  const emailLimiter = rateLimit({
+    windowMs: 60 * 60_000,
+    limit: limitRequests ? 10 : 1_000_000,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { error: { code: 'RATE_LIMITED', message: 'Too many emails, try again later' } },
+  });
+
+  router.get('/site', (_req, res) => {
+    res.set('Cache-Control', 'public, max-age=300').json({ site });
   });
 
   router.get('/events', async (_req, res) => {
@@ -78,6 +94,12 @@ export function createPublicRouter({
   router.post('/bookings/:id/cancel', bookingLimiter, async (req, res) => {
     const { t } = parseBody(tokenQuery, req.query);
     res.json(await bookings.cancel(idParam(req), t));
+  });
+
+  router.post('/bookings/:id/email', emailLimiter, async (req, res) => {
+    const { t } = parseBody(tokenQuery, req.query);
+    const { email } = parseBody(emailTicketsSchema, req.body);
+    res.json(await bookings.emailTickets(idParam(req), t, email));
   });
 
   router.get('/tickets/:code/qr.png', async (req, res) => {

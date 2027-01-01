@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { CSSProperties } from 'react';
-import { hueOf } from '../../lib/format';
+import { inksOf } from './PosterArt';
 
 /**
  * Every show tints its own pages and tickets. The hue comes from the uploaded poster (its most
- * colourful pixels), or from the event id when there is no poster, so the generated art matches.
+ * colourful pixels), or from the inks of its generated print when there is none.
  */
 const cache = new Map<string, number | null>();
 
@@ -62,7 +62,7 @@ function posterHue(url: string): Promise<number | null> {
 }
 
 export function useHue(id: string, posterUrl: string | null): number {
-  const fallback = hueOf(id);
+  const fallback = inksOf(id).hue;
   const [hue, setHue] = useState<number>(
     () => (posterUrl ? cache.get(posterUrl) : undefined) ?? fallback,
   );

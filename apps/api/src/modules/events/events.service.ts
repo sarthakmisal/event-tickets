@@ -1,23 +1,31 @@
-import { layoutProblems, sellableSeats, seatLabel } from '@et/shared';
+import { isEventOver, layoutProblems, sellableSeats, seatLabel } from '@et/shared';
 import type {
   CreateEventInput,
+  EventChangeDto,
   EventDto,
+  EventOptionDto,
+  EventPageDto,
   PublicEventDto,
   SeatMapDto,
   UpdateEventInput,
   UpdateSeatingInput,
 } from '@et/shared';
-import type { Db, Executor } from '../../db/schema';
+import type { Db, EventChange, Executor } from '../../db/schema';
 import type { Clock } from '../../shared/clock';
 import { badRequest, conflict, forbidden, notFound } from '../../shared/errors';
+import { offsetOf, pageInfo } from '../../shared/paging';
+import { PAGE_SIZE } from '@et/shared';
 import type { Actor } from '../auth/actor';
 import { organiserScope } from '../auth/actor';
 import { bookingsRepository } from '../bookings/bookings.repository';
 import { organisersRepository } from '../organisers/organisers.repository';
+import { messagesRepository } from '../messaging/messages.repository';
+import { historyRepository } from './history.repository';
+import type { HistoryAction } from './history.repository';
 import { ticketsRepository } from '../tickets/tickets.repository';
-import { toEventDto, toPublicEventDto, toTierDtos } from './event.mapper';
+import { toEventDto, toPublicEventDto, toPublicTierDto, toTierDtos } from './event.mapper';
 import { eventsRepository } from './events.repository';
-import type { EventWithCounts } from './events.repository';
+import type { EventRow, EventWithCounts } from './events.repository';
 import { tiersRepository } from './tiers.repository';
 
 export function createEventsService(db: Db, clock: Clock) {
@@ -27,6 +35,17 @@ export function createEventsService(db: Db, clock: Clock) {
     const scope = organiserScope(actor);
     if (!event || (scope && event.organiser_id !== scope)) throw notFound('Event');
     return event;
+  }
+
+  /** A finished event that sold tickets is a record: organisers cannot rewrite it. */
+  function assertNotOver(actor: Actor, event: EventWithCounts) {
+    if (
+      actor.role !== 'OWNER' &&
+      event.sold > 0 &&
+      isEventOver(event.starts_at, event.ends_at, clock())
+    ) {
+      throw forbidden('This event is over, so it can no longer be changed');
+    }
   }
 
   /** Ticket types with availability for each event. */
@@ -89,18 +108,36 @@ export function createEventsService(db: Db, clock: Clock) {
       const taken = await tiersRepository(db).takenSeats(id, now);
       return {
         layout: event.seat_layout,
-        tiers: (await tiersFor([event], now))(event).map((t) => ({ ...t, sold: 0, held: 0 })),
+        tiers: (await tiersFor([event], now))(event).map(toPublicTierDto),
         sold: taken.sold,
         held: taken.held,
       };
     },
 
-    async list(actor: Actor): Promise<EventDto[]> {
+    /** The owner can narrow the list to one organiser; an organiser always sees only their own. */
+    async list(actor: Actor, page: number, onlyOrganiser?: string): Promise<EventPageDto> {
       const now = clock();
-      const rows = await eventsRepository(db).list({ organiserId: organiserScope(actor) }, now);
+      const organiserId = organiserScope(actor) ?? onlyOrganiser ?? null;
+      const repo = eventsRepository(db);
+      const [rows, total] = await Promise.all([
+        repo.list({ organiserId, limit: PAGE_SIZE, offset: offsetOf(page) }, now),
+        repo.count(organiserId),
+      ]);
       const tiers = await tiersFor(rows, now);
-      return rows.map((e) => toEventDto(e, tiers(e)));
+      return {
+        // A seat map can be hundreds of kilobytes and no list shows it.
+        events: rows.map((e) => ({ ...toEventDto(e, tiers(e)), seatLayout: null })),
+        ...pageInfo(total, page),
+      };
     },
+
+    async options(actor: Actor): Promise<EventOptionDto[]> {
+      const rows = await eventsRepository(db).options(organiserScope(actor));
+      return rows.map((e) => ({ id: e.id, title: e.title, startsAt: e.starts_at.toISOString() }));
+    },
+
+    /** Owner only (checked by the route): who changed this event and how. */
+    history: (id: string): Promise<EventChangeDto[]> => historyRepository(db).list(id, 200),
 
     async get(actor: Actor, id: string): Promise<EventDto> {
       const event = await loadManaged(actor, id);
@@ -124,6 +161,8 @@ export function createEventsService(db: Db, clock: Clock) {
           price_paise: input.pricePaise,
           capacity: input.capacity,
           commission_bps: organiser.commission_bps,
+          charge_mode: input.charge.mode,
+          charge_value: input.charge.value,
           category: input.category,
           language: input.language,
           city: input.city,
@@ -141,6 +180,7 @@ export function createEventsService(db: Db, clock: Clock) {
             capacity: input.capacity,
           })
           .execute();
+        await historyRepository(trx).add(row.id, actor, 'CREATED');
         return row.id;
       });
       return this.get(actor, id);
@@ -151,6 +191,15 @@ export function createEventsService(db: Db, clock: Clock) {
       if (event.status === 'CANCELLED') throw conflict('A cancelled event cannot be changed');
       if (input.featured !== undefined && actor.role !== 'OWNER') {
         throw forbidden('Only the platform owner can feature events');
+      }
+      assertNotOver(actor, event);
+      if (
+        actor.role !== 'OWNER' &&
+        input.title !== undefined &&
+        input.title !== event.title &&
+        event.sold + event.held > 0
+      ) {
+        throw conflict('Tickets are already sold, so the event name cannot change', 'title');
       }
 
       const startsAt = input.startsAt ? new Date(input.startsAt) : event.starts_at;
@@ -166,6 +215,17 @@ export function createEventsService(db: Db, clock: Clock) {
 
       await db.transaction().execute(async (trx) => {
         await assertMedia(trx, event.organiser_id, [input.posterId, input.bannerId]);
+        if (input.status === 'CANCELLED' && actor.role !== 'OWNER') {
+          // Cancelling refunds everyone from the platform's account, so once people have paid it is
+          // the owner's decision. Locked, so a sale cannot slip in between the check and the update.
+          await eventsRepository(trx).lockById(id);
+          const { sold, held } = await bookingsRepository(trx).occupancy(id, clock());
+          if (sold + held > 0) {
+            throw forbidden(
+              'Tickets are already sold. Ask the platform owner to cancel this event',
+            );
+          }
+        }
         // Price and capacity in the main form map onto the single ticket type of simple events.
         if (input.pricePaise !== undefined || input.capacity !== undefined) {
           const tiers = await tiersRepository(trx).findForEvent(id);
@@ -210,13 +270,43 @@ export function createEventsService(db: Db, clock: Clock) {
           ...(input.posterId !== undefined && { poster_media_id: input.posterId }),
           ...(input.bannerId !== undefined && { banner_media_id: input.bannerId }),
           ...(input.featured !== undefined && { featured: input.featured }),
+          ...(input.charge !== undefined && {
+            charge_mode: input.charge.mode,
+            charge_value: input.charge.value,
+          }),
           starts_at: startsAt,
           ends_at: endsAt,
         });
         if (input.status === 'CANCELLED') {
+          await eventsRepository(trx).update(id, { cancel_requested_at: null });
           await bookingsRepository(trx).cancelForEvent(id);
           await ticketsRepository(trx).voidForEvent(id);
+          await messagesRepository(trx).dropPending({ eventId: id });
         }
+        const after = await eventsRepository(trx).findById(id);
+        const changes = after ? describeChanges(event, after) : [];
+        const action = STATUS_ACTIONS[input.status ?? ''];
+        if (action && input.status !== event.status) {
+          await historyRepository(trx).add(id, actor, action, changes);
+        } else if (changes.length) {
+          await historyRepository(trx).add(id, actor, 'EDITED', changes);
+        }
+      });
+      return this.get(actor, id);
+    },
+
+    /** The organiser asks for (or withdraws) a cancellation; the owner can also turn it down. */
+    async setCancelRequest(actor: Actor, id: string, requested: boolean): Promise<EventDto> {
+      const event = await loadManaged(actor, id);
+      if (event.status === 'CANCELLED') throw conflict('This event is already cancelled');
+      assertNotOver(actor, event);
+      await db.transaction().execute(async (trx) => {
+        await eventsRepository(trx).update(id, { cancel_requested_at: requested ? clock() : null });
+        await historyRepository(trx).add(
+          id,
+          actor,
+          requested ? 'CANCEL_REQUESTED' : 'CANCEL_REQUEST_CLOSED',
+        );
       });
       return this.get(actor, id);
     },
@@ -229,6 +319,7 @@ export function createEventsService(db: Db, clock: Clock) {
     async updateSeating(actor: Actor, id: string, input: UpdateSeatingInput): Promise<EventDto> {
       const managed = await loadManaged(actor, id);
       if (managed.status === 'CANCELLED') throw conflict('A cancelled event cannot be changed');
+      assertNotOver(actor, managed);
       const now = clock();
 
       await db.transaction().execute(async (trx) => {
@@ -315,10 +406,87 @@ export function createEventsService(db: Db, clock: Clock) {
           capacity,
           price_paise: Math.min(...input.tiers.map((t) => t.pricePaise)),
         });
+        const changes = describeTiers(current, input);
+        if (changes.length) {
+          await historyRepository(trx).add(id, actor, 'TICKETS_CHANGED', changes);
+        }
       });
       return this.get(actor, id);
     },
   };
+}
+
+const STATUS_ACTIONS: Record<string, HistoryAction | undefined> = {
+  PUBLISHED: 'PUBLISHED',
+  DRAFT: 'UNPUBLISHED',
+  CANCELLED: 'CANCELLED',
+};
+
+const indianTime = new Intl.DateTimeFormat('en-IN', {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'Asia/Kolkata',
+});
+const rupees = (paise: number) => `₹${paise / 100}`;
+
+/** What changed, in words the owner can read. */
+const WATCHED: { field: string; read: (e: EventRow) => string }[] = [
+  { field: 'Name', read: (e) => e.title },
+  { field: 'Venue', read: (e) => e.venue },
+  { field: 'City', read: (e) => e.city },
+  { field: 'Starts', read: (e) => indianTime.format(e.starts_at) },
+  { field: 'Ends', read: (e) => (e.ends_at ? indianTime.format(e.ends_at) : '') },
+  { field: 'Price from', read: (e) => rupees(e.price_paise) },
+  { field: 'Capacity', read: (e) => String(e.capacity) },
+  { field: 'Category', read: (e) => e.category },
+  { field: 'Language', read: (e) => e.language },
+  { field: 'Age limit', read: (e) => e.age_limit },
+  { field: 'Description', read: (e) => e.description.slice(0, 200) },
+  {
+    field: 'Poster',
+    read: (e) => (e.poster_media_id ? `image ${e.poster_media_id.slice(0, 8)}` : ''),
+  },
+  {
+    field: 'Banner',
+    read: (e) => (e.banner_media_id ? `image ${e.banner_media_id.slice(0, 8)}` : ''),
+  },
+  { field: 'Spotlight', read: (e) => (e.featured ? 'on' : 'off') },
+  { field: 'Platform charges', read: chargeText },
+];
+
+function chargeText(e: EventRow): string {
+  if (e.charge_mode === 'NONE') return '';
+  return e.charge_mode === 'FIXED'
+    ? `${rupees(e.charge_value)} per ticket`
+    : `${e.charge_value / 100}%`;
+}
+
+function describeChanges(before: EventRow, after: EventRow): EventChange[] {
+  return WATCHED.flatMap(({ field, read }) => {
+    const [from, to] = [read(before), read(after)];
+    return from === to ? [] : [{ field, from, to }];
+  });
+}
+
+function describeTiers(
+  before: { id: string; name: string; price_paise: number; capacity: number | null }[],
+  input: UpdateSeatingInput,
+): EventChange[] {
+  const text = (name: string, paise: number, capacity: number | null) =>
+    `${name}, ${rupees(paise)}${capacity === null ? '' : `, ${capacity} tickets`}`;
+  const old = new Map(before.map((t) => [t.id, text(t.name, t.price_paise, t.capacity)]));
+  const now = new Map(
+    input.tiers.map((t) => [
+      t.id,
+      text(t.name, t.pricePaise, input.mode === 'GENERAL' ? t.capacity : null),
+    ]),
+  );
+  const changes = [...new Set([...old.keys(), ...now.keys()])].flatMap((id) => {
+    const [from, to] = [old.get(id) ?? '', now.get(id) ?? ''];
+    return from === to ? [] : [{ field: 'Ticket type', from, to }];
+  });
+  // Seats can move without any ticket type changing.
+  return changes.length ? changes : [{ field: 'Seat map', from: '', to: 'saved' }];
 }
 
 /** "Balcony · F-10" when the layout has several sections, otherwise "F-10". */

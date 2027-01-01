@@ -54,3 +54,6 @@ export function matchesWhen(e: PublicEventDto, when: WhenFilter, now = new Date(
 
 export const isSoldOut = (e: PublicEventDto) => e.remaining === 0;
 export const fewLeft = (e: PublicEventDto) => e.remaining > 0 && e.remaining <= 20;
+
+/** Long titles are set a size smaller, so they still fit on one screen. */
+export const isLong = (title: string) => title.length > 24;

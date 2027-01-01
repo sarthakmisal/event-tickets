@@ -4,9 +4,10 @@ import { BrowserRouter, MemoryRouter } from 'react-router-dom';
 import { App } from './app/App';
 import { AuthProvider } from './app/auth';
 import { ToastProvider } from './components/ui';
+import './styles/fonts.css';
+import './styles/theatre.css';
 import './styles/app.css';
 import './styles/extra.css';
-import './styles/fonts.css';
 import './styles/site.css';
 
 const app = (

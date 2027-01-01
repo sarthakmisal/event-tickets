@@ -3,7 +3,9 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { EVENT_CATEGORIES } from '@et/shared';
 import { api } from '../../lib/api';
 import { useQuery } from '../../lib/hooks';
-import { EventCard } from './EventCard';
+import { CardSkeletons, EventCard } from './EventCard';
+import { recallAll, remember } from './known';
+import { SearchBox } from './SearchBox';
 import { SiteLayout } from './SiteLayout';
 import { matchesWhen, WHEN_LABELS } from './when';
 import type { WhenFilter } from './when';
@@ -19,10 +21,13 @@ export function ExplorePage() {
   const when = (params.get('when') as WhenFilter | null) ?? 'any';
   const city = params.get('city') ?? '';
   const free = params.get('free') === '1';
-  const query = useQuery(() => api.public.events(), [], 60_000);
+  const query = useQuery(() => api.public.events().then(remember), [], 60_000, recallAll());
   const all = useMemo(
     () => [...(query.data ?? [])].sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
     [query.data],
+  );
+  const categories = EVENT_CATEGORIES.filter(
+    (c) => c === category || all.some((e) => e.category === c),
   );
   const cities = useMemo(() => [...new Set(all.map((e) => e.city).filter(Boolean))].sort(), [all]);
   const shown = all.filter(
@@ -55,12 +60,13 @@ export function ExplorePage() {
           </p>
         </header>
 
+        <SearchBox className="explore-search" />
         <div className="filters" role="group" aria-label="Filters">
           <div className="filter-row" aria-label="Category">
             <Link to={`/explore${keep}`} className={`fchip${!category ? ' is-on' : ''}`}>
               All
             </Link>
-            {EVENT_CATEGORIES.map((c) => (
+            {categories.map((c) => (
               <Link
                 key={c}
                 to={`/explore/${c}${keep}`}
@@ -118,8 +124,10 @@ export function ExplorePage() {
               <EventCard key={e.id} event={e} />
             ))}
           </div>
+        ) : query.loading && !query.data ? (
+          <CardSkeletons />
         ) : (
-          !query.loading && (
+          !query.error && (
             <div className="site-empty">
               <h2>Nothing matches these filters</h2>
               <p>Try another date or category, or clear the search.</p>

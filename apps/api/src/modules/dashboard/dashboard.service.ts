@@ -16,9 +16,12 @@ export function createDashboardService(db: Db, clock: Clock) {
         .selectFrom('bookings as b')
         .innerJoin('events as e', 'e.id', 'b.event_id')
         .select([
-          sql<number>`coalesce(sum(b.amount_paise), 0)::int`.as('gross'),
-          sql<number>`coalesce(sum(b.platform_fee_paise), 0)::int`.as('fee'),
-          sql<number>`coalesce(sum(b.organiser_share_paise), 0)::int`.as('share'),
+          sql<number>`coalesce(sum(b.amount_paise), 0)::bigint`.as('gross'),
+          sql<number>`coalesce(sum(b.platform_fee_paise), 0)::bigint`.as('fee'),
+          sql<number>`coalesce(sum(b.organiser_share_paise), 0)::bigint`.as('share'),
+          sql<number>`coalesce(sum(b.amount_paise) filter (where b.source = 'CASH'), 0)::bigint`.as(
+            'cash',
+          ),
           sql<number>`count(*)::int`.as('bookings'),
           sql<number>`coalesce(sum(b.quantity), 0)::int`.as('tickets'),
         ])
@@ -34,13 +37,29 @@ export function createDashboardService(db: Db, clock: Clock) {
         .select(sql<number>`count(*)::int`.as('n'))
         .where('t.state', '=', 'INSIDE');
 
+      let requests = db
+        .selectFrom('events as e')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('e.cancel_requested_at', 'is not', null)
+        .where('e.status', '!=', 'CANCELLED');
+      let payouts = db
+        .selectFrom('payout_requests')
+        .select(sql<number>`count(*)::int`.as('n'))
+        .where('status', '=', 'PENDING');
+      let onHold = db
+        .selectFrom('whatsapp_restrictions')
+        .select(sql<number>`count(*)::int`.as('n'));
+
       if (scope) {
+        payouts = payouts.where('organiser_id', '=', scope);
+        requests = requests.where('e.organiser_id', '=', scope);
+        onHold = onHold.where('owner_key', '=', scope);
         sales = sales.where('e.organiser_id', '=', scope);
         live = live.where('e.organiser_id', '=', scope);
         inside = inside.where('e.organiser_id', '=', scope);
       }
 
-      const [s, l, i, pending, organisers] = await Promise.all([
+      const [s, l, i, pending, organisers, r, h, p] = await Promise.all([
         sales.executeTakeFirstOrThrow(),
         live.executeTakeFirstOrThrow(),
         inside.executeTakeFirstOrThrow(),
@@ -51,12 +70,16 @@ export function createDashboardService(db: Db, clock: Clock) {
               .selectFrom('organisers')
               .select(sql<number>`count(*)::int`.as('n'))
               .executeTakeFirstOrThrow()
-              .then((r) => r.n),
+              .then((o) => o.n),
+        requests.executeTakeFirstOrThrow(),
+        onHold.executeTakeFirstOrThrow(),
+        payouts.executeTakeFirstOrThrow(),
       ]);
 
       return {
         scope: scope ? 'organiser' : 'platform',
         grossPaise: s.gross,
+        cashPaise: s.cash,
         platformFeePaise: s.fee,
         organiserSharePaise: s.share,
         paidBookings: s.bookings,
@@ -65,6 +88,9 @@ export function createDashboardService(db: Db, clock: Clock) {
         inside: i.n,
         organisers,
         pendingMessages: pending,
+        whatsappOnHold: h.n,
+        cancelRequests: r.n,
+        payoutRequests: p.n,
       };
     },
   };

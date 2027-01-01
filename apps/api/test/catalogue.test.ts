@@ -85,13 +85,14 @@ const bookSeats = (eventId: string, seats: string[], phone = '9876500001') =>
   anon.post(`/api/public/events/${eventId}/bookings`, {
     customerName: 'Seat Buyer',
     customerPhone: phone,
+    whatsappConsent: true,
     seats,
   });
 const seatMap = async (eventId: string) =>
   (await anon.get(`/api/public/events/${eventId}/seats`)).body as {
     sold: string[];
     held: string[];
-    tiers: { name: string; remaining: number; capacity: number }[];
+    tiers: { name: string; remaining: number }[];
   };
 
 describe('layouts', () => {
@@ -406,49 +407,31 @@ describe('tickets on WhatsApp', () => {
     return socket;
   }
 
-  it('sends one QR image per ticket, the first with the full confirmation', async () => {
+  it('one ticket: a single message with its QR', async () => {
     const socket = await linkNumber();
     const { id } = await seatedEvent();
-    const res = await bookSeats(id, ['balcony:C:1', 'balcony:C:2']);
+    const res = await bookSeats(id, ['balcony:C:1']);
     await payAndConfirm(anon, res.body);
     const before = socket.sent.length;
     await ctx.jobs['whatsapp-outbox']!.run();
     const sent = socket.sent.slice(before);
-    expect(sent).toHaveLength(2);
-    expect(sent.every((m) => m.image && m.image.subarray(1, 4).toString() === 'PNG')).toBe(true);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.image?.subarray(1, 4).toString()).toBe('PNG');
     expect(sent[0]!.text).toContain('is confirmed');
-    expect(sent[0]!.text).toContain('Silver × 2 (Balcony · C-1, Balcony · C-2)');
-    expect(sent[0]!.text).toContain('Ticket 1 of 2');
-    expect(sent[1]!.text).toMatch(/^🎟 Ticket 2 of 2: .*Balcony · C-2$/);
   });
 
-  it('a send that breaks halfway resumes with the next ticket, never repeating one', async () => {
+  it('several tickets: still a single message, linking to all of them', async () => {
     const socket = await linkNumber();
     const { id } = await seatedEvent();
     const res = await bookSeats(id, ['stalls:A:2', 'stalls:A:3', 'stalls:A:4']);
     await payAndConfirm(anon, res.body);
     const before = socket.sent.length;
-    socket.failAfter = before + 1; // the 2nd image fails
     await ctx.jobs['whatsapp-outbox']!.run();
-    expect(socket.sent.length).toBe(before + 1);
-    let msg = (await organiser.get('/api/messages')).body.messages.find(
-      (m: { bookingId: string }) => m.bookingId === res.body.booking.id,
-    );
-    expect(msg).toMatchObject({ status: 'QUEUED', parts: 3, partsSent: 1 });
-
-    socket.failAfter = null;
-    ctx.advance(3 * 60_000);
-    await ctx.jobs['whatsapp-outbox']!.run();
-    const texts = socket.sent.slice(before).map((m) => m.text.split('\n').at(-1));
-    expect(texts).toEqual([
-      expect.stringContaining('Ticket 1 of 3'),
-      expect.stringContaining('Ticket 2 of 3'),
-      expect.stringContaining('Ticket 3 of 3'),
-    ]);
-    msg = (await organiser.get('/api/messages')).body.messages.find(
-      (m: { bookingId: string }) => m.bookingId === res.body.booking.id,
-    );
-    expect(msg).toMatchObject({ status: 'SENT', partsSent: 3 });
+    const sent = socket.sent.slice(before);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.image).toBeUndefined();
+    expect(sent[0]!.text).toContain(`/b/${res.body.booking.id}?t=`);
+    expect(sent[0]!.text).toContain('Stalls · A-2, Stalls · A-3, Stalls · A-4');
   });
 
   it('serves the ticket QR as a PNG for downloads and the official API', async () => {

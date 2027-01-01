@@ -1,5 +1,6 @@
 import { sql } from 'kysely';
 import type { Insertable, Selectable, Updateable } from 'kysely';
+import type { EventSalesDto } from '@et/shared';
 import type { Executor, OrganisersTable } from '../../db/schema';
 
 export type OrganiserRow = Selectable<OrganisersTable>;
@@ -21,6 +22,26 @@ export const organisersRepository = (db: Executor) => ({
 
   findById(id: string): Promise<OrganiserRow | undefined> {
     return db.selectFrom('organisers').selectAll().where('id', '=', id).executeTakeFirst();
+  },
+
+  async totals(id: string): Promise<EventSalesDto & { ticketsSold: number }> {
+    return db
+      .selectFrom('bookings as b')
+      .innerJoin('events as e', 'e.id', 'b.event_id')
+      .select([
+        sql<number>`count(*)::int`.as('paidBookings'),
+        sql<number>`coalesce(sum(b.quantity), 0)::int`.as('ticketsSold'),
+        sql<number>`coalesce(sum(b.amount_paise), 0)::bigint`.as('grossPaise'),
+        sql<number>`coalesce(sum(b.amount_paise) filter (where b.source = 'CASH'), 0)::bigint`.as(
+          'cashPaise',
+        ),
+        sql<number>`coalesce(sum(b.platform_fee_paise), 0)::bigint`.as('platformFeePaise'),
+        sql<number>`coalesce(sum(b.organiser_share_paise), 0)::bigint`.as('organiserSharePaise'),
+        sql<number>`coalesce(sum(b.charge_paise), 0)::bigint`.as('chargesPaise'),
+      ])
+      .where('e.organiser_id', '=', id)
+      .where('b.status', '=', 'PAID')
+      .executeTakeFirstOrThrow();
   },
 
   insert(values: Insertable<OrganisersTable>): Promise<OrganiserRow> {

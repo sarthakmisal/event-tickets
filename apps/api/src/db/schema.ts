@@ -1,6 +1,12 @@
 import type { ColumnType, Generated, Kysely, Transaction } from 'kysely';
 import type {
+  BookingSource,
   BookingStatus,
+  ChargeMode,
+  PayoutRequestStatus,
+  PayoutSpeed,
+  PayoutDirection,
+  PayoutMethod,
   EventStatus,
   MessageStatus,
   PaymentProviderName,
@@ -34,6 +40,7 @@ export interface UsersTable {
   active: Generated<boolean>;
   /** Bumped on password change so older session tokens stop working. */
   pw_version: Generated<number>;
+  last_login_at: Date | null;
   created_at: Generated<Date>;
 }
 
@@ -61,6 +68,11 @@ export interface EventsTable {
   seating_mode: Generated<SeatingMode>;
   /** jsonb SeatLayout (SEATED events). */
   seat_layout: ColumnType<SeatLayout | null, string | null | undefined, string | null>;
+  /** Set when the organiser asked the owner to cancel an event with sold tickets. */
+  cancel_requested_at: Date | null;
+  charge_mode: Generated<ChargeMode>;
+  /** Paise (FIXED) or basis points (PERCENT). */
+  charge_value: Generated<number>;
   created_at: Generated<Date>;
   updated_at: Generated<Date>;
 }
@@ -104,17 +116,26 @@ export interface BookingsTable {
   id: Generated<string>;
   event_id: string;
   customer_name: string;
-  customer_phone: string;
+  /** null for a printed cash ticket sold without a number. */
+  customer_phone: string | null;
   quantity: number;
   /** jsonb: read as string[], written as a JSON string. */
   attendee_names: ColumnType<string[], string | undefined, string>;
+  /** Tickets plus charge_paise. */
   amount_paise: number;
+  charge_paise: Generated<number>;
   status: BookingStatus;
   hold_expires_at: Date | null;
   access_token: string;
   platform_fee_paise: Generated<number>;
   organiser_share_paise: Generated<number>;
   needs_refund: Generated<boolean>;
+  /** The buyer agreed to receive the tickets on WhatsApp. */
+  whatsapp_consent: Generated<boolean>;
+  source: Generated<BookingSource>;
+  /** The organiser who sold it (CASH). */
+  sold_by: string | null;
+  ticket_emails: Generated<number>;
   paid_at: Date | null;
   created_at: Generated<Date>;
 }
@@ -199,13 +220,20 @@ export interface MessagesTable {
   sent_at: Date | null;
   /** Tickets whose QR images go out with the message (jsonb string[]). */
   ticket_codes: ColumnType<string[], string | undefined, string>;
-  /** Parts already delivered (text/images), so a retry continues instead of repeating. */
+  /** Only for messages started before tickets went out as a single message. */
   parts_sent: Generated<number>;
+  /** Code the buyer sends us on WhatsApp to ask for the tickets. */
+  request_code: string | null;
+  /** The chat that asked, and the linked number it wrote to: the answer goes back the same way. */
+  reply_jid: string | null;
+  reply_via: string | null;
+  resend_count: Generated<number>;
+  last_resend_at: Date | null;
 }
 
 export interface WhatsappSessionsTable {
   owner_key: string;
-  /** Baileys credentials, serialised with BufferJSON. */
+  /** Baileys credentials, serialised with BufferJSON and encrypted. */
   creds: string;
   registered: Generated<boolean>;
   phone: string | null;
@@ -219,8 +247,105 @@ export interface WhatsappAuthKeysTable {
   owner_key: string;
   type: string;
   id: string;
-  /** Serialised with BufferJSON. */
+  /** Serialised with BufferJSON and encrypted. */
   value: string;
+}
+
+export interface WhatsappNumbersTable {
+  phone: string;
+  first_linked_at: Generated<Date>;
+}
+
+export interface WhatsappUsageTable {
+  phone: string;
+  /** Indian calendar day, YYYY-MM-DD. */
+  day: ColumnType<Date, string, string>;
+  sent: Generated<number>;
+}
+
+export interface WhatsappRestrictionsTable {
+  owner_key: string;
+  phone: string | null;
+  restricted_at: Generated<Date>;
+}
+
+export interface RevokedSessionsTable {
+  id: string;
+  expires_at: Date;
+}
+
+export interface PayoutsTable {
+  id: Generated<string>;
+  organiser_id: string;
+  event_id: string;
+  direction: PayoutDirection;
+  amount_paise: number;
+  fee_paise: Generated<number>;
+  method: PayoutMethod;
+  reference: Generated<string>;
+  /** Calendar day, read as text (see payouts.repository). */
+  paid_on: ColumnType<Date, string, string>;
+  note: Generated<string>;
+  created_by: string;
+  created_at: Generated<Date>;
+  voided_at: Date | null;
+  voided_by: string | null;
+}
+
+export interface PlatformSettingsTable {
+  id: Generated<number>;
+  same_day_bps: Generated<number>;
+  next_day_bps: Generated<number>;
+}
+
+export interface PayoutRequestsTable {
+  id: Generated<string>;
+  organiser_id: string;
+  event_id: string;
+  speed: PayoutSpeed;
+  amount_paise: number;
+  same_day_bps: number;
+  next_day_bps: number;
+  pay_to: string;
+  status: Generated<PayoutRequestStatus>;
+  /** Calendar day in India, read as text. */
+  requested_on: ColumnType<Date, string, never>;
+  requested_by: string;
+  created_at: Generated<Date>;
+  decided_by: string | null;
+  decided_at: Date | null;
+  decline_reason: Generated<string>;
+  payout_id: string | null;
+}
+
+export interface StaffResetCodesTable {
+  user_id: string;
+  code_hash: string;
+  attempts: Generated<number>;
+  expires_at: Date;
+  created_by: string;
+}
+
+export interface EventChange {
+  field: string;
+  from: string;
+  to: string;
+}
+
+export interface EventChangesTable {
+  id: Generated<string>;
+  event_id: string;
+  actor_id: string;
+  action: string;
+  changes: ColumnType<EventChange[], string | undefined, never>;
+  created_at: Generated<Date>;
+}
+
+export interface PasswordResetsTable {
+  token_hash: string;
+  user_id: string;
+  expires_at: Date;
+  created_at: Generated<Date>;
 }
 
 export interface Database {
@@ -238,6 +363,16 @@ export interface Database {
   messages: MessagesTable;
   whatsapp_sessions: WhatsappSessionsTable;
   whatsapp_auth_keys: WhatsappAuthKeysTable;
+  whatsapp_numbers: WhatsappNumbersTable;
+  whatsapp_usage: WhatsappUsageTable;
+  whatsapp_restrictions: WhatsappRestrictionsTable;
+  revoked_sessions: RevokedSessionsTable;
+  payouts: PayoutsTable;
+  event_changes: EventChangesTable;
+  password_resets: PasswordResetsTable;
+  platform_settings: PlatformSettingsTable;
+  payout_requests: PayoutRequestsTable;
+  staff_reset_codes: StaffResetCodesTable;
 }
 
 export type Db = Kysely<Database>;

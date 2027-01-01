@@ -8,7 +8,7 @@ import { toneStyle, useHue } from '../site/tone';
 /** A single ticket (the link inside the QR): the pass, large, ready for the gate. */
 export function TicketPage() {
   const { code = '' } = useParams();
-  const data = useQuery(() => api.public.ticket(code), [code], 5000);
+  const data = useQuery(() => api.public.ticket(code), [code], 15_000);
   const v = data.data;
   const hue = useHue(v?.eventId ?? code, v?.posterUrl ?? null);
   return (
@@ -32,6 +32,8 @@ export function TicketPage() {
             <Pass
               ticket={v.ticket}
               event={{
+                id: v.eventId,
+                category: v.category,
                 title: v.eventTitle,
                 venue: v.venue,
                 startsAt: v.startsAt,

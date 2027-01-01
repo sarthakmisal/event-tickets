@@ -16,6 +16,11 @@ export function isHoldActive(status: BookingStatus, expiresAt: Date | null, now:
 
 const DEFAULT_EVENT_DURATION_MS = 12 * 3_600_000;
 
+/** Over once its end passes (no end time = 12h after start). */
+export function isEventOver(startsAt: Date, endsAt: Date | null, now: Date): boolean {
+  return (endsAt ?? new Date(startsAt.getTime() + DEFAULT_EVENT_DURATION_MS)) <= now;
+}
+
 /** An event accepts bookings while published and not yet over (no end time = 12h after start). */
 export function isEventOpen(
   status: EventStatus,
@@ -23,8 +28,7 @@ export function isEventOpen(
   endsAt: Date | null,
   now: Date,
 ): boolean {
-  const end = endsAt ?? new Date(startsAt.getTime() + DEFAULT_EVENT_DURATION_MS);
-  return status === 'PUBLISHED' && end.getTime() > now.getTime();
+  return status === 'PUBLISHED' && !isEventOver(startsAt, endsAt, now);
 }
 
 export const bookingTotal = (pricePaise: number, quantity: number): number => pricePaise * quantity;

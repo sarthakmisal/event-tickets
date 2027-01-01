@@ -9,6 +9,10 @@ import { existsSync } from 'node:fs';
 const production = process.env.NODE_ENV === 'production' || process.argv.includes('--prod');
 
 if (production) {
+  // Restart deployments often have source pulled but old dist outputs. Build before start.
+  const build = spawnSync('npm run build', { stdio: 'inherit', shell: true });
+  if (build.status !== 0) process.exit(build.status ?? 1);
+
   for (const file of [
     'apps/api/dist/main.js',
     'apps/api/dist/migrate.js',

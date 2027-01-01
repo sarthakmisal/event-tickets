@@ -1,93 +1,145 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import type { PublicEventDto } from '@et/shared';
 import { EVENT_CATEGORIES } from '@et/shared';
 import { Icon } from '../../components/Icon';
 import { api } from '../../lib/api';
-import { useQuery } from '../../lib/hooks';
-import { EventCard, priceText, Shelf } from './EventCard';
-import { backdropOf, Poster } from './Poster';
+import { useQuery, useSite } from '../../lib/hooks';
+import { CardSkeletons, chargeText, EventCard, priceText, Shelf } from './EventCard';
+import { Bells } from '../../components/Theatre';
+import { smoothly } from '../../lib/transition';
+import { Covers } from './Covers';
+import { recallAll, remember } from './known';
+import { ShowLink } from './ShowLink';
+import { toneStyle, useHue } from './tone';
 import { SiteLayout } from './SiteLayout';
-import { durationText, isSoldOut, matchesWhen, showDay, showTime } from './when';
+import { isLong, isSoldOut, matchesWhen, showDay, showTime } from './when';
 
 const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** The marquee: one show at a time on a stage-lit band, its poster on the right. */
-function Hero({ events }: { events: PublicEventDto[] }) {
+/** The stage: one show in front, the others waiting beside it. */
+function Stage({ events }: { events: PublicEventDto[] }) {
+  const navigate = useNavigate();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
   useEffect(() => {
     if (paused || events.length < 2 || reducedMotion()) return undefined;
-    const t = setInterval(() => setIndex((i) => (i + 1) % events.length), 7000);
-    return () => clearInterval(t);
-  }, [paused, events.length]);
+    const t = setTimeout(() => {
+      if (!document.hidden) setIndex((i) => (i + 1) % events.length);
+    }, 7000);
+    return () => clearTimeout(t);
+  }, [paused, events.length, index]);
   const e = events[index % events.length];
+  const hue = useHue(e?.id ?? '', e?.posterUrl ?? null);
   if (!e) return null;
-  const bg = backdropOf(e);
   return (
     <section
-      className="hero"
+      className="stage"
+      style={toneStyle(hue)}
       aria-roledescription="carousel"
       aria-label="Spotlight shows"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
       onFocusCapture={() => setPaused(true)}
       onBlurCapture={() => setPaused(false)}
-      style={bg.style}
     >
-      {bg.image && <img className="hero-backdrop" src={bg.image} alt="" aria-hidden="true" />}
-      <div className="hero-in" key={e.id}>
-        <div className="hero-copy">
-          <p className="hero-when">
-            <span>{showDay(e.startsAt)}</span>
-            <span>{showTime(e.startsAt)}</span>
-            <span>{e.city || e.venue}</span>
+      <div className="stage-glow" aria-hidden="true" />
+      <div className="stage-in">
+        <div className="stage-copy" key={e.id}>
+          <h1 className={`stage-title${isLong(e.title) ? ' is-long' : ''}`}>{e.title}</h1>
+          <p className="stage-when">
+            <b>
+              {showDay(e.startsAt)}, {showTime(e.startsAt)}
+            </b>
+            {e.venue}
+            {e.city ? `, ${e.city}` : ''}
           </p>
-          <h1 className="hero-title">{e.title}</h1>
-          <p className="hero-when hero-meta">
-            {[e.category, e.language, durationText(e.durationMinutes)].filter(Boolean).map((x) => (
-              <span key={x}>{x}</span>
-            ))}
-          </p>
-          <div className="hero-cta">
-            <Link to={`/e/${e.id}`} className="cta">
+          <div className="stage-cta">
+            <ShowLink id={e.id} className="cta big on-dark">
               {isSoldOut(e) ? 'View show' : 'Book tickets'}
-            </Link>
-            <span className="hero-price">{priceText(e)}</span>
+            </ShowLink>
+            <span className="stage-price">
+              {priceText(e)}
+              {chargeText(e) && <span className="price-extra">{chargeText(e)}</span>}
+            </span>
           </div>
+          {events.length > 1 && (
+            <div className="stage-dots" role="group" aria-label="Choose a show">
+              {events.map((ev, i) => (
+                <button
+                  key={ev.id}
+                  type="button"
+                  aria-current={i === index}
+                  aria-label={ev.title}
+                  className={i === index ? 'is-on' : ''}
+                  onClick={() => setIndex(i)}
+                />
+              ))}
+            </div>
+          )}
         </div>
-        <Link to={`/e/${e.id}`} className="hero-poster" tabIndex={-1} aria-hidden="true">
-          <Poster event={e} />
-        </Link>
+        <Covers
+          events={events}
+          index={index % events.length}
+          onPick={setIndex}
+          onOpen={(ev, poster) => {
+            poster.style.viewTransitionName = 'poster';
+            smoothly(() => navigate(`/e/${ev.id}`));
+          }}
+        />
       </div>
-      {events.length > 1 && (
-        <div className="hero-dots" role="tablist" aria-label="Choose a spotlight show">
-          {events.map((ev, i) => (
-            <button
-              key={ev.id}
-              type="button"
-              role="tab"
-              aria-selected={i === index}
-              aria-label={ev.title}
-              className={i === index ? 'is-on' : ''}
-              onClick={() => setIndex(i)}
-            />
-          ))}
-        </div>
-      )}
     </section>
   );
 }
 
+const STEPS = [
+  { title: 'Pick your seat', text: 'See the real hall and tap the seat you want.' },
+  { title: 'Pay', text: 'UPI, card or net banking. Your tickets open right after.' },
+  { title: 'Walk in', text: 'Show the QR on your phone or on paper. No queue for tickets.' },
+];
+
+/** How buying works, told the way a Marathi play begins. */
+function ThreeBells() {
+  return (
+    <section className="bells" aria-label="How it works">
+      <div className="site-wrap bells-in">
+        <div>
+          <h2>The show begins at the third bell</h2>
+          <p>
+            In Marathi theatre, three bells ring before the curtain goes up. Getting your ticket
+            takes three steps too.
+          </p>
+        </div>
+        <ol>
+          {STEPS.map((s, i) => (
+            <li key={s.title}>
+              <Bells n={i + 1} />
+              <div>
+                <b>{s.title}</b>
+                <p>{s.text}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+    </section>
+  );
+}
+
+/** Shelves by date and type only help once there is enough to sort through. */
+const SHELVES_FROM = 9;
+
 export function HomePage() {
-  const query = useQuery(() => api.public.events(), [], 60_000);
+  const site = useSite();
+  const query = useQuery(() => api.public.events().then(remember), [], 60_000, recallAll());
   const events = useMemo(
     () => [...(query.data ?? [])].sort((a, b) => a.startsAt.localeCompare(b.startsAt)),
     [query.data],
   );
   const spotlight = useMemo(() => {
-    const featured = events.filter((e) => e.featured && !isSoldOut(e));
-    return (featured.length ? featured : events.filter((e) => !isSoldOut(e))).slice(0, 6);
+    // Featured first; the rest of the row is filled with what comes up next.
+    const open = events.filter((e) => !isSoldOut(e));
+    return [...open.filter((e) => e.featured), ...open.filter((e) => !e.featured)].slice(0, 6);
   }, [events]);
   const counts = useMemo(() => {
     const map = new Map<string, number>();
@@ -96,25 +148,16 @@ export function HomePage() {
   }, [events]);
 
   return (
-    <SiteLayout>
+    <SiteLayout dark={(query.loading && !query.data) || spotlight.length > 0}>
       {query.loading && !query.data ? (
-        <div className="hero hero-skeleton" aria-busy="true" />
+        <div className="stage" aria-busy="true">
+          <div className="stage-in" />
+        </div>
       ) : (
-        <Hero events={spotlight} />
+        <Stage events={spotlight} />
       )}
 
       <div className="site-wrap">
-        {counts.size > 0 && (
-          <nav className="catrail" aria-label="Browse by category">
-            {EVENT_CATEGORIES.filter((c) => counts.has(c)).map((c) => (
-              <Link key={c} to={`/explore/${c}`} className="catchip">
-                <span>{c}</span>
-                <b>{counts.get(c)}</b>
-              </Link>
-            ))}
-          </nav>
-        )}
-
         {query.error && (
           <p className="site-error" role="alert">
             {query.error}
@@ -125,39 +168,47 @@ export function HomePage() {
           <div className="site-empty">
             <Icon name="ticket" />
             <h2>No shows on sale right now</h2>
-            <p>New shows are added every week. Organisers can list one in a few minutes.</p>
-            <Link to="/login" className="cta">
-              List your show
-            </Link>
+            <p>Come back soon. New shows appear here as soon as they go on sale.</p>
           </div>
         )}
 
-        <Shelf
-          title="This weekend"
-          events={events.filter((e) => matchesWhen(e, 'weekend'))}
-          more="/explore?when=weekend"
-        />
-        <Shelf
-          title="In the next 7 days"
-          events={events.filter((e) => matchesWhen(e, 'week') && !matchesWhen(e, 'weekend'))}
-          more="/explore?when=week"
-        />
-        {EVENT_CATEGORIES.filter((c) => (counts.get(c) ?? 0) >= 2).map((c) => (
-          <Shelf
-            key={c}
-            title={c}
-            events={events.filter((e) => e.category === c)}
-            more={`/explore/${c}`}
-          />
-        ))}
+        {events.length >= SHELVES_FROM && (
+          <>
+            <Shelf
+              title="This weekend"
+              events={events.filter((e) => matchesWhen(e, 'weekend'))}
+              more="/explore?when=weekend"
+            />
+            <Shelf
+              title="In the next 7 days"
+              events={events.filter((e) => matchesWhen(e, 'week') && !matchesWhen(e, 'weekend'))}
+              more="/explore?when=week"
+            />
+            {EVENT_CATEGORIES.filter((c) => (counts.get(c) ?? 0) >= 2).map((c) => (
+              <Shelf
+                key={c}
+                title={c}
+                events={events.filter((e) => e.category === c)}
+                more={`/explore/${c}`}
+              />
+            ))}
+          </>
+        )}
 
+        {query.loading && !query.data && <CardSkeletons />}
         {events.length > 0 && (
           <section className="grid-sec" aria-label="All shows">
             <div className="shelf-head">
-              <h2>All shows</h2>
-              <Link to="/explore" className="shelf-more">
-                Filter
-              </Link>
+              <h2>Now showing</h2>
+              {counts.size > 1 && (
+                <nav className="catrail" aria-label="Browse by category">
+                  {EVENT_CATEGORIES.filter((c) => counts.has(c)).map((c) => (
+                    <Link key={c} to={`/explore/${c}`} className="fchip">
+                      {c}
+                    </Link>
+                  ))}
+                </nav>
+              )}
             </div>
             <div className="egrid">
               {events.map((e) => (
@@ -167,6 +218,26 @@ export function HomePage() {
           </section>
         )}
       </div>
+
+      <ThreeBells />
+      <section className="site-wrap house" aria-label="For organisers">
+        <div>
+          <h2>Have a show of your own?</h2>
+          <p>
+            Sell online and for cash, scan tickets at the gate, and see what you earned from every
+            event.
+          </p>
+        </div>
+        {site?.phone ? (
+          <a className="cta" href={`tel:${site.phone.replace(/[^+\d]/g, '')}`}>
+            Call {site.phone}
+          </a>
+        ) : (
+          <Link className="cta" to="/login">
+            Organiser sign in
+          </Link>
+        )}
+      </section>
     </SiteLayout>
   );
 }

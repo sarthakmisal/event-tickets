@@ -1,13 +1,21 @@
 import type { Logger } from '../../../shared/logger';
 import { WhatsAppRecipientError, WhatsAppUnavailableError } from '../provider';
+import { DecryptError } from '../../../shared/crypto';
 import type { AuthStore } from './auth-store';
-import type { ConnectionUpdate, SessionSnapshot, SocketFactory, WaSocket, WaState } from './types';
+import type {
+  ConnectionUpdate,
+  SessionSnapshot,
+  SocketFactory,
+  TicketRequest,
+  WaSocket,
+  WaState,
+} from './types';
 
 export interface SessionOptions {
   /** Minimum pause between two sends; a random extra up to `jitterMs` is added. */
   minGapMs: number;
   jitterMs: number;
-  /** Messages per day per number. Sending too much, too fast is what gets numbers banned. */
+  /** Messages per day per number once it is established; a new number starts lower. */
   dailyLimit: number;
   /** Identifies this process in the session lease (host:pid:random). */
   holder: string;
@@ -24,6 +32,8 @@ export interface SessionOptions {
   sleep: (ms: number) => Promise<void>;
   now: () => Date;
   random: () => number;
+  /** A buyer wrote to this number asking for their tickets. */
+  onTicketRequest?: (ownerKey: string, request: TicketRequest) => void;
 }
 
 // WhatsApp disconnect codes (Baileys DisconnectReason).
@@ -74,7 +84,8 @@ export class WhatsAppSession {
   private watchdogTimer: NodeJS.Timeout | null = null;
   private sendChain: Promise<unknown> = Promise.resolve();
   private lastSentAt = 0;
-  private sentToday = { day: '', count: 0 };
+  /** The saved link cannot be read with this APP_SECRET. */
+  private unreadable = false;
 
   constructor(
     readonly ownerKey: string,
@@ -99,6 +110,11 @@ export class WhatsAppSession {
     this.startWatchdog();
     if (this.socket || this.opening) return;
     this.clearReconnect();
+    if (this.unreadable) {
+      // Pressing Connect after that message: start over with a new QR.
+      this.unreadable = false;
+      await this.store.clear(this.ownerKey);
+    }
     this.state = 'CONNECTING';
     await this.open();
   }
@@ -131,20 +147,23 @@ export class WhatsAppSession {
     await this.releaseLease();
   }
 
-  /** Sends one text or image, one at a time, with a human-like gap and a daily cap. */
-  send(toPhone: string, body: string, png?: Buffer): Promise<void> {
-    const run = this.sendChain.then(() => this.sendNow(toPhone, body, png));
+  /** Sends one text or image, one at a time, with a pause between messages and a daily limit. */
+  send(to: string | { jid: string }, body: string, png?: Buffer): Promise<void> {
+    const run = this.sendChain.then(() => this.sendNow(to, body, png));
     this.sendChain = run.catch(() => undefined);
     return run;
   }
 
-  private async sendNow(toPhone: string, body: string, png?: Buffer): Promise<void> {
+  private async sendNow(to: string | { jid: string }, body: string, png?: Buffer): Promise<void> {
     this.assertConnected();
-    const day = this.opts.now().toISOString().slice(0, 10);
-    if (this.sentToday.day !== day) this.sentToday = { day, count: 0 };
-    if (this.sentToday.count >= this.opts.dailyLimit) {
+    const slot = await this.store.takeSendSlot(
+      this.phone ?? this.ownerKey,
+      this.opts.now(),
+      this.opts.dailyLimit,
+    );
+    if (!slot.ok) {
       throw new WhatsAppUnavailableError(
-        'Daily WhatsApp sending limit reached; will retry tomorrow',
+        `Daily WhatsApp limit reached (${slot.limit} today; a new number starts low). Continues tomorrow`,
       );
     }
     const gap = this.opts.minGapMs + this.opts.random() * this.opts.jitterMs;
@@ -153,11 +172,14 @@ export class WhatsAppSession {
     const socket = this.assertConnected();
 
     const limit = this.opts.sendTimeoutMs;
-    const jid = await withTimeout(
-      socket.resolve(toPhone.replace(/\D/g, '')),
-      limit,
-      'WhatsApp did not answer the number lookup in time',
-    );
+    const jid =
+      typeof to === 'string'
+        ? await withTimeout(
+            socket.resolve(to.replace(/\D/g, '')),
+            limit,
+            'WhatsApp did not answer the number lookup in time',
+          )
+        : to.jid;
     if (!jid) throw new WhatsAppRecipientError('This number is not on WhatsApp');
     await withTimeout(
       png ? socket.sendImage(jid, png, body) : socket.sendText(jid, body),
@@ -165,7 +187,6 @@ export class WhatsAppSession {
       'WhatsApp did not confirm the send in time',
     );
     this.lastSentAt = this.opts.now().getTime();
-    this.sentToday.count += 1;
   }
 
   private assertConnected(): WaSocket {
@@ -216,7 +237,21 @@ export class WhatsAppSession {
           this.log.error({ err, ownerKey: this.ownerKey }, 'whatsapp update handling failed');
         }
       });
+      socket.onTicketRequest((request) => {
+        if (socket === this.socket) this.opts.onTicketRequest?.(this.ownerKey, request);
+      });
     } catch (err) {
+      if (err instanceof DecryptError) {
+        // Do not touch the saved link: this may be a laptop pointed at the live database.
+        this.log.error({ ownerKey: this.ownerKey }, 'whatsapp session uses another APP_SECRET');
+        this.unreadable = true;
+        this.wanted = false;
+        this.stopTimers();
+        this.state = 'DISCONNECTED';
+        this.lastError =
+          'The saved link was made with a different APP_SECRET. Restore that secret, or press Connect to link again';
+        return;
+      }
       this.log.error({ err, ownerKey: this.ownerKey }, 'whatsapp connect failed');
       this.socket = null;
       this.lastError = 'Could not start WhatsApp. Retrying automatically';
@@ -263,9 +298,14 @@ export class WhatsAppSession {
     if (code === LOGGED_OUT || code === FORBIDDEN) {
       // Unlinked from the phone (or the number was restricted): the saved session is useless.
       this.log.warn({ ownerKey: this.ownerKey, code }, 'whatsapp session ended');
+      if (code === FORBIDDEN) {
+        await this.store
+          .markRestricted(this.ownerKey, this.phone)
+          .catch((err: unknown) => this.log.error({ err }, 'could not record the restriction'));
+      }
       await this.forget(
         code === FORBIDDEN
-          ? 'WhatsApp restricted this number'
+          ? 'WhatsApp restricted this number. Its messages are on hold'
           : 'Logged out from the phone. Scan the QR again to reconnect',
       );
       return;

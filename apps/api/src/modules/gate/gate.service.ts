@@ -2,20 +2,42 @@ import {
   decideScan,
   expectedStatesFor,
   extractTicketCode,
+  PAGE_SIZE,
   SCAN_REJECTION_MESSAGES,
 } from '@et/shared';
-import type { EventDto, ScanInput, ScanLogDto, ScanRejection, ScanResultDto } from '@et/shared';
+import type {
+  EventGateDto,
+  GateEventDto,
+  ScanInput,
+  ScanLogDto,
+  ScanPage,
+  ScanRejection,
+  ScanResultDto,
+} from '@et/shared';
 import type { Db } from '../../db/schema';
 import type { Clock } from '../../shared/clock';
 import { notFound } from '../../shared/errors';
+import { offsetOf, pageInfo } from '../../shared/paging';
 import type { Actor } from '../auth/actor';
-import { toEventDto } from '../events/event.mapper';
+import { toGateEventDto } from '../events/event.mapper';
 import { eventsRepository } from '../events/events.repository';
 import { ticketsRepository } from '../tickets/tickets.repository';
 import type { TicketWithEvent } from '../tickets/tickets.repository';
 import { scanLogsRepository } from './scan-logs.repository';
+import type { ScanLogRow } from './scan-logs.repository';
 
 const MAX_RACE_RETRIES = 3;
+
+const toScanDto = (r: ScanLogRow): ScanLogDto => ({
+  id: r.id,
+  code: r.code,
+  mode: r.mode,
+  ok: r.ok,
+  reason: r.reason as ScanRejection | null,
+  attendeeName: r.attendee_name,
+  scannedBy: r.scanned_by_name,
+  createdAt: r.created_at.toISOString(),
+});
 
 /** Owner and organiser-less gate staff can scan anything; everyone else only their organiser's events. */
 function gateScope(actor: Actor): string | null {
@@ -26,6 +48,13 @@ function gateScope(actor: Actor): string | null {
 export function createGateService(db: Db, clock: Clock) {
   const tickets = ticketsRepository(db);
   const logs = scanLogsRepository(db);
+
+  /** Another organiser's event looks like a missing one. */
+  async function assertEvent(actor: Actor, eventId: string): Promise<void> {
+    const event = await eventsRepository(db).findById(eventId);
+    const scope = gateScope(actor);
+    if (!event || (scope && event.organiser_id !== scope)) throw notFound('Event');
+  }
 
   async function respond(
     actor: Actor,
@@ -59,12 +88,12 @@ export function createGateService(db: Db, clock: Clock) {
 
   return {
     /** Events the actor can scan for: published only. */
-    async events(actor: Actor): Promise<EventDto[]> {
+    async events(actor: Actor): Promise<GateEventDto[]> {
       const rows = await eventsRepository(db).list(
         { organiserId: gateScope(actor), statuses: ['PUBLISHED'] },
         clock(),
       );
-      return rows.map((e) => toEventDto(e, []));
+      return rows.map(toGateEventDto);
     },
 
     async scan(actor: Actor, input: ScanInput): Promise<ScanResultDto> {
@@ -103,20 +132,35 @@ export function createGateService(db: Db, clock: Clock) {
     },
 
     async recent(actor: Actor, eventId: string): Promise<ScanLogDto[]> {
-      const event = await eventsRepository(db).findById(eventId);
-      const scope = gateScope(actor);
-      if (!event || (scope && event.organiser_id !== scope)) throw notFound('Event');
-      const rows = await scanLogsRepository(db).recentForEvent(eventId, 25);
-      return rows.map((r) => ({
-        id: r.id,
-        code: r.code,
-        mode: r.mode,
-        ok: r.ok,
-        reason: r.reason as ScanRejection | null,
-        attendeeName: r.attendee_name,
-        scannedBy: r.scanned_by_name,
-        createdAt: r.created_at.toISOString(),
-      }));
+      await assertEvent(actor, eventId);
+      return (await logs.forEvent(eventId, 25)).map(toScanDto);
+    },
+
+    /** Panel: everyone who scanned at this event and how much. */
+    async activity(actor: Actor, eventId: string): Promise<EventGateDto> {
+      await assertEvent(actor, eventId);
+      const [staff, arrived, inside] = await Promise.all([
+        logs.staffForEvent(eventId),
+        logs.arrivedAt(eventId),
+        tickets.countInside(eventId),
+      ]);
+      return {
+        inside,
+        arrived,
+        staff: staff.map(({ last_scan_at, ...r }) => ({
+          ...r,
+          lastScanAt: last_scan_at?.toISOString() ?? null,
+        })),
+      };
+    },
+
+    async scans(actor: Actor, eventId: string, page: number, staffId?: string): Promise<ScanPage> {
+      await assertEvent(actor, eventId);
+      const [rows, total] = await Promise.all([
+        logs.forEvent(eventId, PAGE_SIZE, offsetOf(page), staffId),
+        logs.countForEvent(eventId, staffId),
+      ]);
+      return { scans: rows.map(toScanDto), ...pageInfo(total, page) };
     },
   };
 }

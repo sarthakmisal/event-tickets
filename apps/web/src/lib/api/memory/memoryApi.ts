@@ -1,5 +1,23 @@
 import type { ZodTypeAny, z } from 'zod';
 import {
+  addDays,
+  chargeOn,
+  dayInIndia,
+  daysBetween,
+  declineRequestSchema,
+  PAYOUT_DAYS,
+  payoutFee,
+  payoutSettingsSchema,
+  payRequestSchema,
+  requestPayoutSchema,
+  RESET_CODE_MINUTES,
+  staffResetSchema,
+  cashSaleSchema,
+  createPayoutSchema,
+  isEventOver,
+  PAGE_SIZE,
+  setPasswordSchema,
+  changePasswordSchema,
   auditoriumLayout,
   confirmPaymentSchema,
   createBookingSchema,
@@ -13,6 +31,9 @@ import {
   holdExpiresAt,
   isEventOpen,
   loginSchema,
+  MAX_RESENDS,
+  RESEND_GAP_MINUTES,
+  ticketRequestLink,
   MAX_TICKETS_PER_BOOKING,
   MESSAGE_TEMPLATES,
   phoneSchema,
@@ -31,10 +52,23 @@ import {
   updateSeatingSchema,
 } from '@et/shared';
 import type {
+  PayoutRates,
+  PayoutRequestDto,
+  PersonDto,
+  TicketCharge,
   BookingDto,
+  BookingSource,
+  EventBalanceDto,
+  EventChangeDto,
+  PayoutDto,
+  TicketChoice,
   BookingPaymentDto,
   BookingStatus,
+  CustomerBookingDto,
   DashboardDto,
+  EventSalesDto,
+  PublicTierDto,
+  TicketDeliveryDto,
   EventCategory,
   EventDto,
   EventStatus,
@@ -80,6 +114,7 @@ interface User {
   role: Role;
   organiserId: string | null;
   active: boolean;
+  lastLoginAt?: Date;
 }
 interface Ev {
   id: string;
@@ -104,6 +139,8 @@ interface Ev {
   seatingMode: SeatingMode;
   seatLayout: SeatLayout | null;
   tiers: Tier[];
+  cancelRequestedAt: Date | null;
+  charge: TicketCharge;
 }
 interface Tier {
   id: string;
@@ -123,10 +160,12 @@ interface Bk {
   id: string;
   eventId: string;
   customerName: string;
-  customerPhone: string;
+  customerPhone: string | null;
+  source: BookingSource;
   quantity: number;
   attendeeNames: string[];
   amountPaise: number;
+  chargePaise: number;
   status: BookingStatus;
   holdExpiresAt: Date | null;
   accessToken: string;
@@ -136,6 +175,7 @@ interface Bk {
   paidAt: Date | null;
   createdAt: Date;
   lines: Line[];
+  whatsappConsent: boolean;
 }
 interface Tk {
   id: string;
@@ -158,7 +198,9 @@ interface Msg {
   lastError: string | null;
   createdAt: Date;
   sentAt: Date | null;
-  parts: number;
+  requestCode: string;
+  resends: number;
+  lastResendAt: Date | null;
 }
 interface Scan {
   id: string;
@@ -267,6 +309,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       phone: state === 'CONNECTED' ? '919999999999' : null,
       error: null,
       fallbackConnected: false,
+      onHold: [],
     };
   };
   const scans: Scan[] = [];
@@ -358,6 +401,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       seatingMode: seatLayout ? 'SEATED' : 'GENERAL',
       seatLayout,
       tiers: ts,
+      cancelRequestedAt: null,
+      charge: { mode: 'NONE', value: 0 },
       ...fields,
     };
     events.push(e);
@@ -436,9 +481,11 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       eventId: live.id,
       customerName: 'Asha Patil',
       customerPhone: '9876543210',
+      source: 'ONLINE',
       quantity: 2,
       attendeeNames: ['Asha Patil', 'Rohan Patil'],
       amountPaise: amount,
+      chargePaise: 0,
       status: 'PAID',
       holdExpiresAt: null,
       accessToken: token(),
@@ -447,6 +494,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       needsRefund: false,
       paidAt: now(),
       createdAt: now(),
+      whatsappConsent: true,
       lines: [0, 1].map(() => ({
         tierId: tier.id,
         tierName: tier.name,
@@ -466,6 +514,83 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         tierName: tier.name,
         seatLabel: null,
       });
+  }
+
+  // A finished show with sales and scans, so payouts and gate reports have something to show.
+  {
+    const past = makeEvent(
+      {
+        title: 'Natyasangeet Evening',
+        description: 'Songs from the golden age of Marathi musical theatre.',
+        venue: 'Bharat Natya Mandir',
+        category: 'Theatre',
+        language: 'Marathi',
+        charge: { mode: 'FIXED', value: 3000 },
+      },
+      [{ name: 'Entry', rupees: 500, capacity: 200 }],
+      undefined,
+      -2,
+    );
+    const tier = past.tiers[0]!;
+    const guard = users.find((u) => u.role === 'GATE_STAFF')!;
+    ['Meera Joshi', 'Sahil Kale', 'Anita Desai', 'Vikram Pawar'].forEach((customerName, i) => {
+      const id = uid();
+      const at = new Date(past.startsAt.getTime() - (9 - i) * 86_400_000);
+      const amount = tier.pricePaise * 2;
+      const split = splitCommission(amount, past.commissionBps);
+      bookings.push({
+        id,
+        eventId: past.id,
+        customerName,
+        customerPhone: `98765400${10 + i}`,
+        source: 'ONLINE',
+        quantity: 2,
+        attendeeNames: [],
+        amountPaise: amount + 6000,
+        chargePaise: 6000,
+        status: 'PAID',
+        holdExpiresAt: null,
+        accessToken: token(),
+        platformFeePaise: split.platformFeePaise,
+        organiserSharePaise: split.organiserSharePaise + 6000,
+        needsRefund: false,
+        paidAt: at,
+        createdAt: at,
+        whatsappConsent: false,
+        lines: [0, 1].map(() => ({
+          tierId: tier.id,
+          tierName: tier.name,
+          seatKey: null,
+          seatLabel: null,
+          pricePaise: tier.pricePaise,
+        })),
+      });
+      for (const attendeeName of [customerName, `${customerName} +1`]) {
+        const code = generateTicketCode(randomInt);
+        const ticketId = uid();
+        tickets.push({
+          id: ticketId,
+          bookingId: id,
+          eventId: past.id,
+          code,
+          attendeeName,
+          state: 'EXITED',
+          tierName: tier.name,
+          seatLabel: null,
+        });
+        scans.push({
+          id: uid(),
+          eventId: past.id,
+          ticketId,
+          code,
+          mode: 'ENTRY',
+          ok: true,
+          reason: null,
+          userId: guard.id,
+          createdAt: new Date(past.startsAt.getTime() - (20 - i * 3) * 60_000),
+        });
+      }
+    });
   }
 
   // ---------- helpers ----------
@@ -562,8 +687,27 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     bannerUrl: e.bannerId ? (media.get(e.bannerId) ?? null) : null,
     featured: e.featured,
     seatingMode: e.seatingMode,
+    charge: e.charge,
   });
 
+  const salesOf = (list: Bk[]): EventSalesDto => {
+    const paid = list.filter((b) => b.status === 'PAID');
+    return {
+      paidBookings: paid.length,
+      grossPaise: paid.reduce((n, b) => n + b.amountPaise, 0),
+      cashPaise: paid.filter((b) => b.source === 'CASH').reduce((n, b) => n + b.amountPaise, 0),
+      platformFeePaise: paid.reduce((n, b) => n + b.platformFeePaise, 0),
+      organiserSharePaise: paid.reduce((n, b) => n + b.organiserSharePaise, 0),
+      chargesPaise: paid.reduce((n, b) => n + b.chargePaise, 0),
+    };
+  };
+  const publicTier = ({ id, name, pricePaise, color, remaining }: TierDto): PublicTierDto => ({
+    id,
+    name,
+    pricePaise,
+    color,
+    remaining,
+  });
   const eventDto = (e: Ev): EventDto => {
     const c = counts(e);
     return {
@@ -584,13 +728,15 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       commissionBps: e.commissionBps,
       ...c,
       remaining: seatsRemaining(e.capacity, c.sold, c.held),
+      sales: salesOf(bookings.filter((b) => b.eventId === e.id)),
+      cancelRequestedAt: e.cancelRequestedAt?.toISOString() ?? null,
     };
   };
   const publicEventDto = (e: Ev): PublicEventDto => {
     const tiers = tierDtos(e);
     return {
       ...details(e),
-      tiers: tiers.map((t) => ({ ...t, sold: 0, held: 0 })),
+      tiers: tiers.map(publicTier),
       id: e.id,
       title: e.title,
       description: e.description,
@@ -601,7 +747,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       remaining: tiers.reduce((n, t) => n + t.remaining, 0),
       maxPerBooking: MAX_TICKETS_PER_BOOKING,
       organiserName: orgOf(e).name,
-      open: isEventOpen(e.status, e.startsAt, e.endsAt, now()),
+      open: orgOf(e).active && isEventOpen(e.status, e.startsAt, e.endsAt, now()),
     };
   };
   const paymentDto = (bookingId: string): BookingPaymentDto | null => {
@@ -618,6 +764,12 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       : null;
   };
   const bookingDto = (b: Bk): BookingDto => ({
+    ...customerBookingDto(b),
+    accessToken: b.accessToken,
+    platformFeePaise: b.platformFeePaise,
+    organiserSharePaise: b.organiserSharePaise,
+  });
+  const customerBookingDto = (b: Bk): CustomerBookingDto => ({
     id: b.id,
     eventId: b.eventId,
     eventTitle: byId(events, b.eventId, 'Event').title,
@@ -625,8 +777,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     customerPhone: b.customerPhone,
     quantity: b.quantity,
     amountPaise: b.amountPaise,
-    platformFeePaise: b.platformFeePaise,
-    organiserSharePaise: b.organiserSharePaise,
+    chargePaise: b.chargePaise,
+    source: b.source,
     status: b.status,
     needsRefund: b.needsRefund,
     payment: paymentDto(b.id),
@@ -657,6 +809,10 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     organiserId: u.organiserId,
     organiserName: orgs.find((o) => o.id === u.organiserId)?.name ?? null,
     active: u.active,
+    commissionBps:
+      u.role === 'ORGANISER'
+        ? (orgs.find((o) => o.id === u.organiserId)?.commissionBps ?? null)
+        : null,
   });
   const orgDto = (o: Org): OrganiserDto => ({
     id: o.id,
@@ -670,8 +826,6 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
   });
   const msgDto = (m: Msg): MessageDto => ({
     id: m.id,
-    parts: m.parts,
-    partsSent: m.status === 'SENT' ? m.parts : 0,
     bookingId: m.bookingId,
     toPhone: m.toPhone,
     body: m.body,
@@ -692,15 +846,18 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     return bookings.filter((b) => !scope || byId(events, b.eventId, 'Event').organiserId === scope);
   };
 
+  const chargesOn = (e: Ev, lines: Line[]) =>
+    lines.reduce((n, l) => n + chargeOn(l.pricePaise, e.charge), 0);
+
   // ---------- fulfilment (mirrors fulfilment.service.ts) ----------
   function fulfil(e: Ev, b: Bk) {
-    const split = splitCommission(b.amountPaise, e.commissionBps);
+    const split = splitCommission(b.amountPaise - b.chargePaise, e.commissionBps);
     Object.assign(b, {
       status: 'PAID',
       paidAt: now(),
       holdExpiresAt: null,
       platformFeePaise: split.platformFeePaise,
-      organiserSharePaise: split.organiserSharePaise,
+      organiserSharePaise: split.organiserSharePaise + b.chargePaise,
     });
     b.lines.forEach((line, i) => {
       const name =
@@ -716,25 +873,26 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         seatLabel: line.seatLabel,
       });
     });
-    if (!messages.some((m) => m.bookingId === b.id)) {
+    if (b.customerPhone && !messages.some((m) => m.bookingId === b.id)) {
       messages.push({
         id: uid(),
         bookingId: b.id,
         toPhone: `91${b.customerPhone}`,
-        status: 'QUEUED',
+        status:
+          b.whatsappConsent && (b.amountPaise > 0 || b.source === 'CASH') ? 'QUEUED' : 'AWAITING',
         attempts: 0,
         nextAttemptAt: now(),
         lastError: null,
         createdAt: now(),
         sentAt: null,
-        parts: Math.max(1, b.lines.length),
+        requestCode: generateTicketCode(randomInt),
+        resends: 0,
+        lastResendAt: null,
         body: renderTemplate(MESSAGE_TEMPLATES.BOOKING_CONFIRMED, {
           name: b.customerName,
           event: e.title,
           items: describeLines(b.lines),
           amount: b.amountPaise === 0 ? 'Free' : formatINR(b.amountPaise),
-          when: when.format(e.startsAt),
-          venue: e.venue,
           link: `${WEB_URL}/b/${b.id}?t=${b.accessToken}`,
         }),
       });
@@ -773,7 +931,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
   }
 
   /** Mirrors reserveLines() in apps/api/src/modules/bookings/inventory.ts. */
-  function reserve(e: Ev, i: ReturnType<typeof createBookingSchema.parse>): Line[] {
+  function reserve(e: Ev, i: TicketChoice): Line[] {
     if (e.seatingMode === 'SEATED') {
       if (!i.seats) return fail(400, 'VALIDATION', 'Pick your seats on the map', 'seats');
       const sellable = sellableSeats(e.seatLayout!);
@@ -876,10 +1034,128 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
       if (b.status === 'PENDING' && b.holdExpiresAt && b.holdExpiresAt <= t) b.status = 'EXPIRED';
   }
 
+  /** Mirrors ticketDelivery(): the request link appears once a number is linked (WhatsApp page). */
+  function delivery(e: Ev, b: Bk): TicketDeliveryDto {
+    const m = b.status === 'PAID' ? messages.find((x) => x.bookingId === b.id) : undefined;
+    if (!m) return { state: 'NONE', link: null };
+    if (m.status === 'SENT') return { state: 'SENT', link: null };
+    if (m.status === 'QUEUED' || m.status === 'SENDING') return { state: 'SENDING', link: null };
+    const linked = waLinks.get(e.organiserId)?.connected || waLinks.get('platform')?.connected;
+    return linked
+      ? { state: 'TAP', link: ticketRequestLink('919999999999', m.requestCode) }
+      : { state: 'NONE', link: null };
+  }
+
+  // ---------- lists, history and settlements ----------
+  function paged<T>(all: T[], page = 1) {
+    const start = (page - 1) * PAGE_SIZE;
+    return {
+      rows: all.slice(start, start + PAGE_SIZE),
+      total: all.length,
+      page,
+      pageSize: PAGE_SIZE,
+    };
+  }
+  const history: (EventChangeDto & { eventId: string })[] = [];
+  const note = (e: Ev, u: User, action: string, changes: EventChangeDto['changes'] = []) =>
+    history.push({
+      id: uid(),
+      eventId: e.id,
+      actorName: u.name,
+      action,
+      changes,
+      createdAt: now().toISOString(),
+    });
+  const WATCHED: [string, (e: Ev) => string][] = [
+    ['Name', (e) => e.title],
+    ['Venue', (e) => e.venue],
+    ['City', (e) => e.city],
+    ['Starts', (e) => when.format(e.startsAt)],
+    ['Ends', (e) => (e.endsAt ? when.format(e.endsAt) : '')],
+    ['Price from', (e) => `₹${e.pricePaise / 100}`],
+    ['Capacity', (e) => String(e.capacity)],
+    ['Platform charges', (e) => (e.charge.mode === 'NONE' ? '' : `${e.charge.value / 100}`)],
+  ];
+  function assertNotOver(u: User, e: Ev, sold: number) {
+    if (u.role !== 'OWNER' && sold > 0 && isEventOver(e.startsAt, e.endsAt, now()))
+      fail(403, 'FORBIDDEN', 'This event is over, so it can no longer be changed');
+  }
+  const payouts: (PayoutDto & { organiserId: string })[] = [];
+  const requests: (PayoutRequestDto & { organiserId: string; payoutId?: string })[] = [];
+  let rates: PayoutRates = { sameDayBps: 200, nextDayBps: 100 };
+  const staffCodes = new Map<string, { code: string; until: number }>();
+  const openRequest = (eventId: string) =>
+    requests.find((r) => r.eventId === eventId && r.status === 'PENDING') ?? null;
+  const personDto = (u: User): PersonDto => {
+    const mine = scans.filter((x) => x.userId === u.id);
+    return {
+      ...userDto(u),
+      ...gateStats(mine),
+      lastLoginAt: u.lastLoginAt?.toISOString() ?? null,
+    };
+  };
+  const gateStats = (list: Scan[]) => ({
+    entries: list.filter((x) => x.ok && x.mode === 'ENTRY').length,
+    exits: list.filter((x) => x.ok && x.mode === 'EXIT').length,
+    rejected: list.filter((x) => !x.ok).length,
+    lastScanAt: list.at(-1)?.createdAt.toISOString() ?? null,
+  });
+  const scanDto = (x: Scan): ScanLogDto => ({
+    id: x.id,
+    code: x.code,
+    mode: x.mode,
+    ok: x.ok,
+    reason: x.reason,
+    attendeeName: tickets.find((t) => t.id === x.ticketId)?.attendeeName ?? null,
+    scannedBy: users.find((u) => u.id === x.userId)?.name ?? '',
+    createdAt: x.createdAt.toISOString(),
+  });
+  function balancesFor(scope: string | null): EventBalanceDto[] {
+    return events.flatMap((e) => {
+      if (scope && e.organiserId !== scope) return [];
+      const paid = bookings.filter(
+        (b) => b.eventId === e.id && b.status === 'PAID' && b.amountPaise > 0 && !b.needsRefund,
+      );
+      const made = payouts.filter((p) => p.eventId === e.id && !p.voidedAt);
+      if (!paid.length && !made.length) return [];
+      const onlineSharePaise = paid
+        .filter((b) => b.source === 'ONLINE')
+        .reduce((n, b) => n + b.organiserSharePaise, 0);
+      const cashCommissionPaise = paid
+        .filter((b) => b.source === 'CASH')
+        .reduce((n, b) => n + b.platformFeePaise, 0);
+      const settledPaise = made.reduce(
+        (n, p) => n + (p.direction === 'TO_ORGANISER' ? p.amountPaise : -p.amountPaise),
+        0,
+      );
+      return [
+        {
+          eventId: e.id,
+          eventTitle: e.title,
+          organiserId: e.organiserId,
+          organiserName: orgOf(e).name,
+          startsAt: e.startsAt.toISOString(),
+          onlineSharePaise,
+          cashCommissionPaise,
+          settledPaise,
+          duePaise: onlineSharePaise - cashCommissionPaise - settledPaise,
+          over: isEventOver(e.startsAt, e.endsAt, now()),
+          request: openRequest(e.id),
+        },
+      ];
+    });
+  }
+
   function publicBooking(id: string, t: string) {
     const b = bookings.find((x) => x.id === id);
     if (!b || b.accessToken !== t) return notFound('Booking');
-    return { booking: bookingDto(b), event: publicEventDto(byId(events, b.eventId, 'Event')) };
+    const e = byId(events, b.eventId, 'Event');
+    return {
+      booking: customerBookingDto(b),
+      event: publicEventDto(e),
+      whatsapp: delivery(e, b),
+      emailsLeft: 0,
+    };
   }
 
   const api: Api = {
@@ -901,11 +1177,37 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           )
             return forbidden();
           sessionUserId = user.id;
+          user.lastLoginAt = now();
           return userDto(user);
         }),
       logout: () =>
         call(() => {
           sessionUserId = null;
+        }),
+      changePassword: (currentPassword, newPassword) =>
+        call(() => {
+          const u = currentUser();
+          const i = parse(changePasswordSchema, { currentPassword, newPassword });
+          if (u.password !== i.currentPassword)
+            return fail(400, 'VALIDATION', 'Current password is wrong', 'currentPassword');
+          u.password = i.newPassword;
+        }),
+      forgot: () => call(() => fail(503, 'UPSTREAM', 'Email is not available in the demo')),
+      reset: () => call(() => fail(503, 'UPSTREAM', 'Email is not available in the demo')),
+      staffReset: (input) =>
+        call(() => {
+          const i = parse(staffResetSchema, input);
+          const u = users.find((x) => x.phone === i.phone && x.role === 'GATE_STAFF' && x.active);
+          const saved = u && staffCodes.get(u.id);
+          if (!u || !saved || saved.code !== i.code || saved.until < Date.now())
+            return fail(
+              400,
+              'VALIDATION',
+              'Wrong or expired code. Ask your organiser for a new one',
+              'code',
+            );
+          staffCodes.delete(u.id);
+          u.password = i.newPassword;
         }),
       me: () =>
         call(() => {
@@ -928,6 +1230,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           return {
             scope: scope ? 'organiser' : 'platform',
             grossPaise: paid.reduce((n, b) => n + b.amountPaise, 0),
+            cashPaise: salesOf(paid).cashPaise,
             platformFeePaise: paid.reduce((n, b) => n + b.platformFeePaise, 0),
             organiserSharePaise: paid.reduce((n, b) => n + b.organiserSharePaise, 0),
             paidBookings: paid.length,
@@ -938,13 +1241,38 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             ).length,
             organisers: scope ? null : orgs.length,
             pendingMessages: messages.filter(
-              (m) => m.status !== 'SENT' && ownBookingIds(u).some((b) => b.id === m.bookingId),
+              (m) =>
+                m.status !== 'SENT' &&
+                m.status !== 'AWAITING' &&
+                ownBookingIds(u).some((b) => b.id === m.bookingId),
+            ).length,
+            whatsappOnHold: 0,
+            cancelRequests: mine.filter((e) => e.cancelRequestedAt && e.status !== 'CANCELLED')
+              .length,
+            payoutRequests: requests.filter(
+              (q) => q.status === 'PENDING' && (!scope || q.organiserId === scope),
             ).length,
           };
         }),
     },
 
     organisers: {
+      detail: (id) =>
+        call(() => {
+          requireRole('OWNER');
+          const o = byId(orgs, id, 'Organiser');
+          const own = new Set(events.filter((e) => e.organiserId === id).map((e) => e.id));
+          const mine = bookings.filter((b) => own.has(b.eventId));
+          return {
+            organiser: orgDto(o),
+            sales: salesOf(mine),
+            ticketsSold: mine
+              .filter((b) => b.status === 'PAID')
+              .reduce((n, b) => n + b.quantity, 0),
+            duePaise: balancesFor(id).reduce((n, b) => n + b.duePaise, 0),
+            people: users.filter((x) => x.organiserId === id).map(personDto),
+          };
+        }),
       list: () =>
         call(() => {
           requireRole('OWNER');
@@ -985,18 +1313,57 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           const o = byId(orgs, id, 'Organiser');
           if (i.commissionBps !== undefined) o.commissionBps = i.commissionBps; // existing events keep their snapshot
           if (i.active !== undefined) o.active = i.active;
+          if (i.active === false) waLinks.delete(o.id);
           return orgDto(o);
         }),
     },
 
     events: {
-      list: () =>
+      gate: (id) =>
+        call(() => {
+          manageableEvent(requireRole('OWNER', 'ORGANISER'), id);
+          const all = scans.filter((x) => x.eventId === id);
+          return {
+            inside: tickets.filter((t) => t.eventId === id && t.state === 'INSIDE').length,
+            arrived: new Set(all.filter((x) => x.ok && x.mode === 'ENTRY').map((x) => x.ticketId))
+              .size,
+            staff: users.flatMap((x) => {
+              const mine = all.filter((q) => q.userId === x.id);
+              return mine.length
+                ? [{ id: x.id, name: x.name, active: x.active, ...gateStats(mine) }]
+                : [];
+            }),
+          };
+        }),
+      scans: (id, page, staffId) =>
+        call(() => {
+          manageableEvent(requireRole('OWNER', 'ORGANISER'), id);
+          const all = scans
+            .filter((x) => x.eventId === id && (!staffId || x.userId === staffId))
+            .reverse();
+          const { rows, ...info } = paged(all, page);
+          return { scans: rows.map(scanDto), ...info };
+        }),
+      list: (page, organiserId) =>
+        call(() => {
+          const scope = scopeOf(requireRole('OWNER', 'ORGANISER')) ?? organiserId;
+          const mine = events
+            .filter((e) => !scope || e.organiserId === scope)
+            .sort((a, b) => +b.startsAt - +a.startsAt);
+          const { rows, ...info } = paged(mine, page);
+          return { events: rows.map(eventDto), ...info };
+        }),
+      options: () =>
         call(() => {
           const scope = scopeOf(requireRole('OWNER', 'ORGANISER'));
           return events
             .filter((e) => !scope || e.organiserId === scope)
-            .sort((a, b) => +b.startsAt - +a.startsAt)
-            .map(eventDto);
+            .map((e) => ({ id: e.id, title: e.title, startsAt: e.startsAt.toISOString() }));
+        }),
+      history: (id) =>
+        call(() => {
+          requireRole('OWNER');
+          return history.filter((h) => h.eventId === id).reverse();
         }),
       get: (id) => call(() => eventDto(manageableEvent(requireRole('OWNER', 'ORGANISER'), id))),
       create: (input) =>
@@ -1026,6 +1393,8 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             featured: false,
             seatingMode: 'GENERAL',
             seatLayout: null,
+            cancelRequestedAt: null,
+            charge: i.charge,
             tiers: [
               {
                 id: uid(),
@@ -1037,6 +1406,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             ],
           };
           events.push(e);
+          note(e, u, 'CREATED');
           return eventDto(e);
         }),
       update: (id, input) =>
@@ -1047,6 +1417,15 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           if (e.status === 'CANCELLED')
             return fail(409, 'CONFLICT', 'A cancelled event cannot be changed');
           const c = counts(e);
+          assertNotOver(u, e, c.sold);
+          if (u.role !== 'OWNER' && i.title !== undefined && i.title !== e.title && c.sold + c.held)
+            return fail(
+              409,
+              'CONFLICT',
+              'Tickets are already sold, so the event name cannot change',
+              'title',
+            );
+          const before = { ...e };
           const startsAt = i.startsAt ? new Date(i.startsAt) : e.startsAt;
           const endsAt = i.endsAt !== undefined ? (i.endsAt ? new Date(i.endsAt) : null) : e.endsAt;
           if (endsAt && endsAt <= startsAt)
@@ -1066,6 +1445,12 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             );
           if (i.featured !== undefined && u.role !== 'OWNER')
             return fail(403, 'FORBIDDEN', 'Only the platform owner can feature events');
+          if (i.status === 'CANCELLED' && u.role !== 'OWNER' && c.sold + c.held > 0)
+            return fail(
+              403,
+              'FORBIDDEN',
+              'Tickets are already sold. Ask the platform owner to cancel this event',
+            );
           const single = e.seatingMode === 'GENERAL' && e.tiers.length === 1 ? e.tiers[0] : null;
           const changesPrice = i.pricePaise !== undefined && i.pricePaise !== e.pricePaise;
           const changesCapacity = i.capacity !== undefined && i.capacity !== e.capacity;
@@ -1089,6 +1474,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             ),
           );
           if (i.status === 'CANCELLED') {
+            e.cancelRequestedAt = null;
             for (const b of bookings.filter((x) => x.eventId === e.id)) {
               const pay = payments.find((p) => p.bookingId === b.id);
               if (b.status === 'PAID' && pay?.captured) {
@@ -1098,6 +1484,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
                 pay.refundedAt = now();
               }
               if (b.status === 'PAID') b.needsRefund = true;
+              if (b.status === 'PAID' && b.source === 'CASH') b.status = 'CANCELLED';
               if (b.status === 'PENDING') {
                 b.status = 'CANCELLED';
                 b.holdExpiresAt = null;
@@ -1105,6 +1492,23 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             }
             for (const t of tickets.filter((x) => x.eventId === e.id)) t.state = 'VOID';
           }
+          const changes = WATCHED.flatMap(([field, read]) =>
+            read(before) === read(e) ? [] : [{ field, from: read(before), to: read(e) }],
+          );
+          const action = { PUBLISHED: 'PUBLISHED', DRAFT: 'UNPUBLISHED', CANCELLED: 'CANCELLED' };
+          if (e.status !== before.status) note(e, u, action[e.status], changes);
+          else if (changes.length) note(e, u, 'EDITED', changes);
+          return eventDto(e);
+        }),
+      requestCancel: (id, requested) =>
+        call(() => {
+          const u = requested ? requireRole('ORGANISER') : requireRole('OWNER', 'ORGANISER');
+          const e = manageableEvent(u, id);
+          if (e.status === 'CANCELLED')
+            return fail(409, 'CONFLICT', 'This event is already cancelled');
+          assertNotOver(u, e, counts(e).sold);
+          e.cancelRequestedAt = requested ? now() : null;
+          note(e, u, requested ? 'CANCEL_REQUESTED' : 'CANCEL_REQUEST_CLOSED');
           return eventDto(e);
         }),
       saveSeating: (id, input) =>
@@ -1114,6 +1518,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           const e = manageableEvent(u, id);
           if (e.status === 'CANCELLED')
             return fail(409, 'CONFLICT', 'A cancelled event cannot be changed');
+          assertNotOver(u, e, counts(e).sold);
           const used = tierDtos(e);
           const live = (tid: string) => {
             const t = used.find((x) => x.id === tid);
@@ -1171,6 +1576,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           e.seatLayout = i.mode === 'SEATED' ? i.layout : null;
           e.capacity = capacity;
           e.pricePaise = Math.min(...i.tiers.map((t) => t.pricePaise));
+          note(e, u, 'TICKETS_CHANGED');
           return eventDto(e);
         }),
     },
@@ -1187,13 +1593,246 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
     },
 
     bookings: {
-      list: (eventId) =>
-        call(() =>
-          ownBookingIds(requireRole('OWNER', 'ORGANISER'))
+      list: ({ eventId, search, page }) =>
+        call(() => {
+          const q = search?.trim().toLowerCase() ?? '';
+          const digits = q.replace(/\D/g, '').slice(-10);
+          const found = ownBookingIds(requireRole('OWNER', 'ORGANISER'))
             .filter((b) => !eventId || b.eventId === eventId)
-            .sort((a, b) => +b.createdAt - +a.createdAt)
-            .map(bookingDto),
-        ),
+            .filter(
+              (b) =>
+                !q ||
+                b.customerName.toLowerCase().includes(q) ||
+                (digits.length >= 3 && b.customerPhone?.includes(digits)) ||
+                tickets.some((t) => t.bookingId === b.id && t.code.toLowerCase() === q),
+            )
+            .sort((a, b) => +b.createdAt - +a.createdAt);
+          const { rows, ...info } = paged(found, page);
+          return { bookings: rows.map(bookingDto), ...info };
+        }),
+      get: (id) =>
+        call(() => {
+          const b = ownBookingIds(requireRole('OWNER', 'ORGANISER')).find((x) => x.id === id);
+          return b ? bookingDto(b) : notFound('Booking');
+        }),
+      sellForCash: (eventId, input) =>
+        call(() => {
+          const u = requireRole('ORGANISER');
+          const i = parse(cashSaleSchema, input);
+          const e = manageableEvent(u, eventId);
+          if (!isEventOpen(e.status, e.startsAt, e.endsAt, now()))
+            return fail(409, 'CONFLICT', 'Tickets can be sold only while the event is live');
+          const lines = reserve(e, i);
+          const charge = chargesOn(e, lines);
+          const b: Bk = {
+            id: uid(),
+            eventId: e.id,
+            customerName: i.customerName,
+            customerPhone: i.customerPhone,
+            source: 'CASH',
+            quantity: lines.length,
+            lines,
+            attendeeNames: [],
+            amountPaise: lines.reduce((n, l) => n + l.pricePaise, 0) + charge,
+            chargePaise: charge,
+            status: 'PAID',
+            holdExpiresAt: null,
+            accessToken: token(),
+            platformFeePaise: 0,
+            organiserSharePaise: 0,
+            needsRefund: false,
+            paidAt: now(),
+            createdAt: now(),
+            whatsappConsent: i.whatsappConsent,
+          };
+          bookings.push(b);
+          fulfil(e, b);
+          return bookingDto(b);
+        }),
+      cancelCash: (id) =>
+        call(() => {
+          const u = requireRole('ORGANISER');
+          const b = ownBookingIds(u).find((x) => x.id === id) ?? notFound('Booking');
+          const mine = tickets.filter((t) => t.bookingId === id);
+          if (b.source !== 'CASH' || b.status !== 'PAID')
+            return fail(409, 'CONFLICT', 'Only a valid cash sale can be cancelled here');
+          if (mine.some((t) => t.state !== 'ISSUED'))
+            return fail(409, 'CONFLICT', 'A ticket from this sale was already used at the gate');
+          for (const t of mine) t.state = 'VOID';
+          b.status = 'CANCELLED';
+          note(byId(events, b.eventId, 'Event'), u, 'CASH_SALE_CANCELLED');
+          return bookingDto(b);
+        }),
+      guestListUrl: () => '#',
+    },
+
+    payouts: {
+      balances: (page) =>
+        call(() => {
+          const all = balancesFor(scopeOf(requireRole('OWNER', 'ORGANISER'))).sort(
+            (a, b) => Number(b.duePaise !== 0) - Number(a.duePaise !== 0),
+          );
+          const { rows, ...info } = paged(all, page);
+          return {
+            balances: rows,
+            toPayPaise: all.reduce((n, b) => n + Math.max(0, b.duePaise), 0),
+            toReceivePaise: all.reduce((n, b) => n + Math.max(0, -b.duePaise), 0),
+            ...info,
+          };
+        }),
+      list: (page) =>
+        call(() => {
+          const scope = scopeOf(requireRole('OWNER', 'ORGANISER'));
+          const mine = payouts.filter((p) => !scope || p.organiserId === scope).reverse();
+          const { rows, ...info } = paged(mine, page);
+          return { payouts: rows, ...info };
+        }),
+      create: (input) =>
+        call(() => {
+          const u = requireRole('OWNER');
+          const i = parse(createPayoutSchema, input);
+          const b = balancesFor(null).find((x) => x.eventId === i.eventId) ?? notFound('Event');
+          if (openRequest(i.eventId))
+            return fail(
+              409,
+              'CONFLICT',
+              'The organiser has requested this payout. Pay or decline the request',
+            );
+          const open = Math.max(0, i.direction === 'TO_ORGANISER' ? b.duePaise : -b.duePaise);
+          if (i.amountPaise > open)
+            return fail(
+              409,
+              'CONFLICT',
+              `Only ${formatINR(open)} is left for this event`,
+              'amountPaise',
+            );
+          payouts.push({
+            id: uid(),
+            organiserId: b.organiserId,
+            eventId: b.eventId,
+            eventTitle: b.eventTitle,
+            organiserName: b.organiserName,
+            direction: i.direction,
+            amountPaise: i.amountPaise,
+            feePaise: 0,
+            method: i.method,
+            reference: i.reference,
+            paidOn: i.paidOn,
+            note: i.note,
+            createdByName: u.name,
+            createdAt: now().toISOString(),
+            voidedAt: null,
+          });
+        }),
+      void: (id) =>
+        call(() => {
+          requireRole('OWNER');
+          byId(payouts, id, 'Payout').voidedAt = now().toISOString();
+          const q = requests.find((x) => x.payoutId === id);
+          if (q) {
+            q.status = 'DECLINED';
+            q.declineReason = 'The payment entry was voided. Please request again';
+          }
+        }),
+      rates: () => call(() => rates),
+      setRates: (input) =>
+        call(() => {
+          requireRole('OWNER');
+          rates = parse(payoutSettingsSchema, input);
+          return rates;
+        }),
+      requests: (page) =>
+        call(() => {
+          const scope = scopeOf(requireRole('OWNER', 'ORGANISER'));
+          const mine = requests
+            .filter((q) => !scope || q.organiserId === scope)
+            .reverse()
+            .sort((a, b) => Number(b.status === 'PENDING') - Number(a.status === 'PENDING'));
+          const { rows, ...info } = paged(mine, page);
+          return { requests: rows, ...info };
+        }),
+      request: (input) =>
+        call(() => {
+          const u = requireRole('ORGANISER');
+          const i = parse(requestPayoutSchema, input);
+          const b =
+            balancesFor(u.organiserId).find((x) => x.eventId === i.eventId) ?? notFound('Event');
+          if (!b.over)
+            return fail(409, 'CONFLICT', 'You can request the payout once the event is over');
+          if (b.request) return fail(409, 'CONFLICT', 'You already requested this payout');
+          if (b.duePaise <= 0)
+            return fail(409, 'CONFLICT', 'Nothing is left to pay out for this event');
+          const day = dayInIndia(now());
+          requests.push({
+            id: uid(),
+            organiserId: b.organiserId,
+            eventId: b.eventId,
+            eventTitle: b.eventTitle,
+            organiserName: b.organiserName,
+            speed: i.speed,
+            amountPaise: b.duePaise,
+            feePaise: payoutFee(b.duePaise, i.speed, rates),
+            rates,
+            payTo: i.payTo,
+            status: 'PENDING',
+            requestedOn: day,
+            dueOn: addDays(day, PAYOUT_DAYS[i.speed]),
+            requestedBy: u.name,
+            declineReason: '',
+            createdAt: now().toISOString(),
+          });
+        }),
+      withdraw: (id) =>
+        call(() => {
+          const u = requireRole('ORGANISER');
+          const q = byId(requests, id, 'Request');
+          if (q.organiserId !== u.organiserId) return notFound('Request');
+          if (q.status !== 'PENDING')
+            return fail(409, 'CONFLICT', 'This request was already answered');
+          q.status = 'WITHDRAWN';
+        }),
+      decline: (id, reason) =>
+        call(() => {
+          requireRole('OWNER');
+          const q = byId(requests, id, 'Request');
+          if (q.status !== 'PENDING')
+            return fail(409, 'CONFLICT', 'This request was already answered');
+          q.declineReason = parse(declineRequestSchema, { reason }).reason;
+          q.status = 'DECLINED';
+        }),
+      pay: (id, input) =>
+        call(() => {
+          const u = requireRole('OWNER');
+          const i = parse(payRequestSchema, input);
+          const q = byId(requests, id, 'Request');
+          if (q.status !== 'PENDING')
+            return fail(409, 'CONFLICT', 'This request was already answered');
+          const days = daysBetween(q.requestedOn, i.paidOn);
+          if (days < 0)
+            return fail(409, 'CONFLICT', 'That is before the request was made', 'paidOn');
+          if (i.paidOn > dayInIndia(now()))
+            return fail(409, 'CONFLICT', 'Pick today or earlier', 'paidOn');
+          const payoutId = uid();
+          payouts.push({
+            id: payoutId,
+            organiserId: q.organiserId,
+            eventId: q.eventId,
+            eventTitle: q.eventTitle,
+            organiserName: q.organiserName,
+            direction: 'TO_ORGANISER',
+            amountPaise: q.amountPaise,
+            feePaise: payoutFee(q.amountPaise, q.speed, q.rates, days),
+            method: i.method,
+            reference: i.reference,
+            paidOn: i.paidOn,
+            note: i.note,
+            createdByName: u.name,
+            createdAt: now().toISOString(),
+            voidedAt: null,
+          });
+          q.status = 'PAID';
+          q.payoutId = payoutId;
+        }),
     },
 
     staff: {
@@ -1201,11 +1840,12 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         call(() => {
           const u = requireRole('OWNER', 'ORGANISER');
           return users
-            .filter(
-              (x) =>
-                x.role === 'GATE_STAFF' && (u.role === 'OWNER' || x.organiserId === u.organiserId),
+            .filter((x) =>
+              u.role === 'OWNER'
+                ? x.role !== 'OWNER'
+                : x.role === 'GATE_STAFF' && x.organiserId === u.organiserId,
             )
-            .map(userDto);
+            .map(personDto);
         }),
       create: (input) =>
         call(() => {
@@ -1229,6 +1869,25 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           };
           users.push(s);
           return userDto(s);
+        }),
+      setPassword: (id, password) =>
+        call(() => {
+          requireRole('OWNER');
+          const s = users.find((x) => x.id === id && x.role !== 'OWNER') ?? notFound('User');
+          if (!s.active) return fail(409, 'CONFLICT', 'This account is disabled. Enable it first');
+          s.password = parse(setPasswordSchema, { password }).password;
+        }),
+      resetCode: (id) =>
+        call(() => {
+          const u = requireRole('OWNER', 'ORGANISER');
+          const s =
+            users.find((x) => x.id === id && x.role === 'GATE_STAFF') ?? notFound('Staff member');
+          if (u.role !== 'OWNER' && s.organiserId !== u.organiserId) return forbidden();
+          if (!s.active) return fail(409, 'CONFLICT', 'This account is disabled. Enable it first');
+          const code = String(randomInt(1_000_000)).padStart(6, '0');
+          const until = Date.now() + RESET_CODE_MINUTES * 60_000;
+          staffCodes.set(s.id, { code, until });
+          return { code, phone: s.phone, expiresAt: new Date(until).toISOString() };
         }),
       setActive: (id, active) =>
         call(() => {
@@ -1264,29 +1923,49 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           if (!/^[6-9]\d{9}$/.test(phone))
             return fail(400, 'VALIDATION', 'Enter a valid 10-digit mobile number', 'phone');
         }),
+      releaseHold: () => call(() => waStatus(requireRole('OWNER'))),
     },
 
     messages: {
-      list: () =>
+      list: (page) =>
         call(() => {
           const ids = new Set(ownBookingIds(requireRole('OWNER', 'ORGANISER')).map((b) => b.id));
-          return messages
+          const mine = messages
             .filter((m) => ids.has(m.bookingId))
-            .sort((a, b) => +b.createdAt - +a.createdAt)
-            .map(msgDto);
+            .sort((a, b) => +b.createdAt - +a.createdAt);
+          const counts = { AWAITING: 0, QUEUED: 0, SENDING: 0, SENT: 0, FAILED: 0 };
+          for (const m of mine) counts[m.status] += 1;
+          const { rows, ...info } = paged(mine, page);
+          return { messages: rows.map(msgDto), counts, ...info };
         }),
       resend: (id) =>
         call(() => {
           const ids = new Set(ownBookingIds(requireRole('OWNER', 'ORGANISER')).map((b) => b.id));
           const m =
             messages.find((x) => x.id === id && ids.has(x.bookingId)) ?? notFound('Message');
-          if (m.status === 'FAILED' || m.status === 'SENT')
+          if (m.status === 'FAILED' || m.status === 'SENT') {
+            const gap = RESEND_GAP_MINUTES * 60_000;
+            if (m.resends >= MAX_RESENDS)
+              return fail(
+                429,
+                'RATE_LIMITED',
+                `Already resent ${MAX_RESENDS} times. Share the booking link with the customer instead`,
+              );
+            if (m.lastResendAt && +now() - +m.lastResendAt < gap)
+              return fail(
+                429,
+                'RATE_LIMITED',
+                `Resent just now. Wait ${RESEND_GAP_MINUTES} minutes before trying again`,
+              );
             Object.assign(m, {
+              resends: m.resends + 1,
+              lastResendAt: now(),
               status: 'QUEUED',
               attempts: 0,
               nextAttemptAt: now(),
               lastError: null,
             });
+          }
           drainOutbox();
           return msgDto(m);
         }),
@@ -1298,7 +1977,13 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           const scope = gateScope(currentUser());
           return events
             .filter((e) => e.status === 'PUBLISHED' && (!scope || e.organiserId === scope))
-            .map(eventDto);
+            .map((e) => ({
+              id: e.id,
+              title: e.title,
+              venue: e.venue,
+              startsAt: e.startsAt.toISOString(),
+              inside: counts(e).inside,
+            }));
         }),
       scan: (input) =>
         call(() => {
@@ -1358,20 +2043,20 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             .filter((s) => s.eventId === eventId)
             .slice(-25)
             .reverse()
-            .map((s) => ({
-              id: s.id,
-              code: s.code,
-              mode: s.mode,
-              ok: s.ok,
-              reason: s.reason,
-              attendeeName: tickets.find((t) => t.id === s.ticketId)?.attendeeName ?? null,
-              scannedBy: users.find((x) => x.id === s.userId)?.name ?? '',
-              createdAt: s.createdAt.toISOString(),
-            }));
+            .map(scanDto);
         }),
     },
 
     public: {
+      site: () =>
+        call(() => ({
+          name: 'Event Tickets',
+          phone: null,
+          email: null,
+          address: null,
+          emailEnabled: false,
+        })),
+      emailTickets: () => call(() => fail(503, 'UPSTREAM', 'Email is not available in the demo')),
       events: () =>
         call(() =>
           events
@@ -1391,7 +2076,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
           if (!e.seatLayout) return fail(400, 'VALIDATION', 'This event has no seat map');
           return {
             layout: e.seatLayout,
-            tiers: tierDtos(e).map((t) => ({ ...t, sold: 0, held: 0 })),
+            tiers: tierDtos(e).map(publicTier),
             ...takenSeats(e),
           };
         }),
@@ -1399,18 +2084,22 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
         call(() => {
           const i = parse(createBookingSchema, input);
           const e = events.find((x) => x.id === eventId);
-          if (!e || !isEventOpen(e.status, e.startsAt, e.endsAt, now())) return notFound('Event');
+          if (!e || !orgOf(e).active || !isEventOpen(e.status, e.startsAt, e.endsAt, now()))
+            return notFound('Event');
           const lines = reserve(e, i);
-          const amount = lines.reduce((n, l) => n + l.pricePaise, 0);
+          const charge = chargesOn(e, lines);
+          const amount = lines.reduce((n, l) => n + l.pricePaise, 0) + charge;
           const b: Bk = {
             id: uid(),
             eventId: e.id,
             customerName: i.customerName,
             customerPhone: i.customerPhone,
+            source: 'ONLINE',
             quantity: lines.length,
             lines,
             attendeeNames: i.attendeeNames,
             amountPaise: amount,
+            chargePaise: charge,
             status: amount === 0 ? 'PAID' : 'PENDING',
             holdExpiresAt: amount === 0 ? null : holdExpiresAt(now()),
             accessToken: token(),
@@ -1419,11 +2108,12 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             needsRefund: false,
             paidAt: null,
             createdAt: now(),
+            whatsappConsent: i.whatsappConsent,
           };
           bookings.push(b);
           if (amount === 0) {
             fulfil(e, b);
-            return { booking: bookingDto(b), payment: null, accessToken: b.accessToken };
+            return { booking: customerBookingDto(b), payment: null, accessToken: b.accessToken };
           }
           const orderId = `order_mock_${token().slice(0, 12)}`;
           payments.push({
@@ -1438,7 +2128,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             refundedAt: null,
           });
           return {
-            booking: bookingDto(b),
+            booking: customerBookingDto(b),
             payment: { provider: 'mock' as const, orderId, amountPaise: amount, keyId: null },
             accessToken: b.accessToken,
           };
@@ -1480,6 +2170,7 @@ export function createMemoryApi(): { api: Api; demo: DemoControls } {
             posterUrl: details(e).posterUrl,
             eventId: e.id,
             eventTitle: e.title,
+            category: e.category,
             venue: e.venue,
             startsAt: e.startsAt.toISOString(),
           };

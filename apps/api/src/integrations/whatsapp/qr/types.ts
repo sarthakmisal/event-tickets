@@ -13,9 +13,16 @@ export interface ConnectionUpdate {
   userPhone?: string;
 }
 
+/** A buyer asking for their tickets. Other incoming messages never reach the app. */
+export interface TicketRequest {
+  jid: string;
+  code: string;
+}
+
 /** The small surface of a WhatsApp client the session needs. Real: Baileys. Tests: a fake. */
 export interface WaSocket {
   onUpdate(listener: (update: ConnectionUpdate) => void): void;
+  onTicketRequest(listener: (request: TicketRequest) => void): void;
   /** Resolves the chat id for a number, or null when the number is not on WhatsApp. */
   resolve(phoneDigits: string): Promise<string | null>;
   sendText(jid: string, text: string): Promise<void>;

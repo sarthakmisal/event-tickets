@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createRazorpayGateway } from '../src/integrations/payments/razorpay.gateway';
 import { nextCheckDelayMs } from '../src/modules/payments/payments.service';
 import { fakeRazorpay } from './fake-razorpay';
-import { booking, client, ORGANISER, publishEvent, setup } from './helpers';
+import { booking, client, ORGANISER, OWNER, publishEvent, setup } from './helpers';
 import type { Client, TestCtx } from './helpers';
 
 /**
@@ -352,9 +352,8 @@ describe('money without a booking goes back automatically', () => {
       await confirm(created, rz.checkoutResult(rz.pay(created.payment.orderId)));
       paid.push(created);
     }
-    expect((await organiser.patch(`/api/events/${eventId}`, { status: 'CANCELLED' })).status).toBe(
-      200,
-    );
+    const owner = await client(ctx.app).login(OWNER);
+    expect((await owner.patch(`/api/events/${eventId}`, { status: 'CANCELLED' })).status).toBe(200);
     await job('refunds');
     for (const c of paid) {
       const b = await view(c);

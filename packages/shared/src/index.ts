@@ -6,3 +6,5 @@ export * from './seating';
 export * from './template';
 export * from './schemas';
 export * from './dto';
+export * from './whatsapp';
+export * from './payout';

@@ -1,3 +1,4 @@
+import { BRAND } from '../../lib/brand';
 import type { ConfirmPaymentInput, PaymentIntentDto } from '@et/shared';
 
 interface RazorpayResponse {
@@ -62,7 +63,7 @@ export async function payWithRazorpay(
       order_id: intent.orderId,
       amount: intent.amountPaise,
       currency: 'INR',
-      name: 'Event Tickets',
+      name: BRAND,
       prefill: { name: customer.name, contact: customer.phone },
       handler: (r) =>
         resolve({

@@ -1,25 +1,36 @@
 import { useState } from 'react';
 import { createStaffSchema } from '@et/shared';
 import {
-  Avatar,
   Button,
   Empty,
   Field,
   Input,
   LoadState,
+  Modal,
   PageHead,
-  Pill,
+  PasswordInput,
   useToast,
 } from '../../components/ui';
+import { useUser } from '../../app/auth';
+import { Icon } from '../../components/Icon';
 import { api } from '../../lib/api';
+import { PeopleTable } from './PeopleTable';
 import { errorMessage, useQuery } from '../../lib/hooks';
 
 export function TeamPage() {
   const toast = useToast();
+  const owner = useUser().role === 'OWNER';
   const staff = useQuery(() => api.staff.list(), []);
+  const [q, setQ] = useState('');
+  const shown = (staff.data ?? []).filter((p) =>
+    `${p.name} ${p.phone} ${p.email ?? ''} ${p.organiserName ?? ''}`
+      .toLowerCase()
+      .includes(q.trim().toLowerCase()),
+  );
   const [f, setF] = useState({ name: '', phone: '', password: '' });
   const [error, setError] = useState<{ field?: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(false);
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement>) =>
     setF({ ...f, [k]: e.target.value });
   const err = (k: string) => (error?.field === k ? error.message : undefined);
@@ -35,6 +46,7 @@ export function TeamPage() {
     try {
       await api.staff.create(parsed.data);
       toast('Gate staff added');
+      setAdding(false);
       setF({ name: '', phone: '', password: '' });
       setError(null);
       staff.reload();
@@ -45,77 +57,50 @@ export function TeamPage() {
     }
   }
 
-  async function toggle(id: string, active: boolean) {
-    try {
-      await api.staff.setActive(id, !active);
-      staff.reload();
-    } catch (e) {
-      toast(errorMessage(e), 'bad');
-    }
-  }
-
   return (
     <>
       <PageHead
-        eyebrow="Entry"
-        title="Gate staff"
-        sub="People who scan tickets at the door. They only see the scanner."
-      />
-      <div className="team-grid">
-        <div className="card">
-          <LoadState loading={staff.loading} error={staff.error} onRetry={staff.reload} />
-          {staff.data && (
-            <div className="tbl stack-tbl">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {staff.data.map((s) => (
-                    <tr key={s.id}>
-                      <td className="full">
-                        <div className="person">
-                          <Avatar name={s.name} />
-                          <div>
-                            <b>{s.name}</b>
-                            <small>
-                              {s.phone}
-                              {s.organiserName ? ` · ${s.organiserName}` : ' · all events'}
-                            </small>
-                          </div>
-                        </div>
-                      </td>
-                      <td data-label="Status">
-                        <Pill tone={s.active ? 'good' : 'bad'}>
-                          {s.active ? 'Active' : 'Disabled'}
-                        </Pill>
-                      </td>
-                      <td className="r">
-                        <div className="row-actions">
-                          <Button size="sm" onClick={() => void toggle(s.id, s.active)}>
-                            {s.active ? 'Disable' : 'Enable'}
-                          </Button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {staff.data.length === 0 && (
-                <Empty title="No gate staff yet">Add someone to start scanning tickets.</Empty>
-              )}
-            </div>
-          )}
-        </div>
-        <div className="card">
-          <div className="card-head">
-            <h2>Add gate staff</h2>
-          </div>
-          <div className="card-body stack" style={{ gap: 14 }}>
+        title={owner ? 'People' : 'Gate staff'}
+        sub={
+          owner
+            ? 'Every organiser and gate staff login. You can set a new password for anyone; nobody can see the old one.'
+            : 'People who scan tickets at the door. They only see the scanner. If one forgets the password, give them a reset code.'
+        }
+      >
+        <Button variant="primary" onClick={() => setAdding(true)}>
+          <Icon name="plus" />
+          Add gate staff
+        </Button>
+      </PageHead>
+      <div className="card">
+        <LoadState loading={staff.loading} error={staff.error} onRetry={staff.reload} />
+        {staff.data && (
+          <>
+            {owner && staff.data.length > 5 && (
+              <div className="card-tools">
+                <div className="search">
+                  <Icon name="search" />
+                  <Input
+                    value={q}
+                    onChange={(e) => setQ(e.target.value)}
+                    placeholder="Name, phone or organiser"
+                    aria-label="Search people"
+                  />
+                </div>
+              </div>
+            )}
+            <PeopleTable people={shown} showOrganiser={owner} onChanged={staff.reload} />
+            {shown.length === 0 && (
+              <Empty title={q ? 'Nobody matches' : 'No gate staff yet'}>
+                {!q && 'Add someone to start scanning tickets.'}
+              </Empty>
+            )}
+          </>
+        )}
+      </div>
+      {adding && (
+        <Modal title="Add gate staff" onClose={() => setAdding(false)}>
+          <div className="stack" style={{ gap: 14 }}>
             <Field label="Name" error={err('name')}>
               <Input value={f.name} onChange={set('name')} />
             </Field>
@@ -123,19 +108,21 @@ export function TeamPage() {
               <Input type="tel" value={f.phone} onChange={set('phone')} />
             </Field>
             <Field label="Password" error={err('password')}>
-              <Input
-                type="password"
+              <PasswordInput
                 value={f.password}
                 onChange={set('password')}
                 autoComplete="new-password"
               />
             </Field>
+          </div>
+          <div className="row">
+            <Button onClick={() => setAdding(false)}>Cancel</Button>
             <Button variant="primary" busy={busy} onClick={() => void add()}>
               Add staff
             </Button>
           </div>
-        </div>
-      </div>
+        </Modal>
+      )}
     </>
   );
 }

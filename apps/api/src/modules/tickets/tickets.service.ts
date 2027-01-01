@@ -1,6 +1,6 @@
 import QRCode from 'qrcode';
 import { extractTicketCode, ticketUrl } from '@et/shared';
-import type { TicketViewDto } from '@et/shared';
+import type { EventCategory, TicketViewDto } from '@et/shared';
 import type { Db } from '../../db/schema';
 import { notFound } from '../../shared/errors';
 import { toTicketDto } from '../bookings/booking.mapper';
@@ -32,6 +32,7 @@ export function createTicketsService(db: Db, webUrl: string) {
         ticket: toTicketDto(ticket),
         eventId: ticket.event_id,
         eventTitle: ticket.event_title,
+        category: ticket.event_category as EventCategory,
         venue: ticket.event_venue,
         startsAt: ticket.event_starts_at.toISOString(),
         posterUrl: mediaUrl(ticket.event_poster_id),

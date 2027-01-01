@@ -1,3 +1,4 @@
+import { isEventOver } from '@et/shared';
 import type {
   BookingDto,
   BookingStatus,
@@ -26,17 +27,29 @@ const TICKET: Record<TicketState, [Tone, string]> = {
   VOID: ['bad', 'Void'],
 };
 const MESSAGE: Record<MessageStatus, [Tone, string]> = {
+  AWAITING: ['', 'Not requested'],
   QUEUED: ['warn', 'Queued'],
   SENDING: ['warn', 'Sending'],
   SENT: ['good', 'Sent'],
   FAILED: ['bad', 'Failed'],
 };
 
-export const EventStatusPill = ({ status }: { status: EventStatus }) => (
-  <Pill tone={EVENT[status][0]} live={status === 'PUBLISHED'}>
-    {EVENT[status][1]}
-  </Pill>
-);
+/** A published event that has finished is no longer live. */
+export function EventStatusPill({
+  event: e,
+}: {
+  event: { status: EventStatus; startsAt: string; endsAt: string | null };
+}) {
+  const over =
+    e.status === 'PUBLISHED' &&
+    isEventOver(new Date(e.startsAt), e.endsAt ? new Date(e.endsAt) : null, new Date());
+  if (over) return <Pill>Finished</Pill>;
+  return (
+    <Pill tone={EVENT[e.status][0]} live={e.status === 'PUBLISHED'}>
+      {EVENT[e.status][1]}
+    </Pill>
+  );
+}
 export const BookingStatusPill = ({ status }: { status: BookingStatus }) => (
   <Pill tone={BOOKING[status][0]}>{BOOKING[status][1]}</Pill>
 );
@@ -52,7 +65,11 @@ export function paymentNote(
   b: BookingDto,
 ): { tone: 'bad' | 'warn' | 'good' | ''; text: string } | null {
   const p = b.payment;
-  if (!p) return null;
+  if (!p) {
+    return b.source === 'CASH' && b.needsRefund
+      ? { tone: 'warn', text: 'Organiser returns the cash' }
+      : null;
+  }
   if (p.refundStatus === 'PROCESSED') return { tone: '', text: 'Refunded' };
   if (p.refundStatus === 'FAILED') return { tone: 'bad', text: 'Refund failed: refund manually' };
   if (p.refundStatus === 'PENDING') return { tone: 'warn', text: 'Refund in progress' };

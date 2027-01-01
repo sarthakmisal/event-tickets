@@ -1,10 +1,15 @@
 import { z } from 'zod';
 import {
+  CHARGE_MODES,
   EVENT_CATEGORIES,
+  MAX_CHARGE_PAISE,
   MAX_COMMISSION_BPS,
   MAX_SEATS_PER_LAYOUT,
   MAX_TICKETS_PER_BOOKING,
   MAX_TIERS,
+  PAYOUT_DIRECTIONS,
+  PAYOUT_METHODS,
+  PAYOUT_SPEEDS,
   SCAN_MODES,
   SEATING_MODES,
 } from './constants';
@@ -62,6 +67,17 @@ const eventDetails = {
   bannerId: z.string().uuid().nullable().default(null),
 };
 
+/** Added by the organiser on top of each paid ticket. */
+export const chargeSchema = z
+  .object({ mode: z.enum(CHARGE_MODES), value: z.number().int().min(0) })
+  .transform((c) => (c.mode === 'NONE' || c.value === 0 ? { mode: 'NONE' as const, value: 0 } : c))
+  .refine((c) => c.mode !== 'FIXED' || c.value <= MAX_CHARGE_PAISE, {
+    message: `At most ₹${MAX_CHARGE_PAISE / 100} per ticket`,
+  })
+  .refine((c) => c.mode !== 'PERCENT' || c.value <= MAX_COMMISSION_BPS, {
+    message: `At most ${MAX_COMMISSION_BPS / 100}%`,
+  });
+
 const eventFields = {
   title: z.string().trim().min(3).max(120),
   description: z.string().trim().max(5000).default(''),
@@ -71,6 +87,7 @@ const eventFields = {
   /** First ticket type ("General") created with the event; change types later in Seating. */
   pricePaise,
   capacity: z.number().int().min(1).max(100_000),
+  charge: chargeSchema.default({ mode: 'NONE', value: 0 }),
   ...eventDetails,
 };
 
@@ -175,43 +192,57 @@ export const createStaffSchema = z.object({
  * One of: `seats` (seated events: the seat keys picked on the map), `items` (ticket types and counts),
  * or `quantity` (events with a single ticket type).
  */
+const ticketChoice = {
+  quantity: z.number().int().min(1).max(MAX_TICKETS_PER_BOOKING).optional(),
+  items: z
+    .array(
+      z.object({
+        tierId: z.string().uuid(),
+        quantity: z.number().int().min(1).max(MAX_TICKETS_PER_BOOKING),
+      }),
+    )
+    .min(1)
+    .max(MAX_TIERS)
+    .optional(),
+  seats: z.array(z.string().min(3).max(40)).min(1).max(MAX_TICKETS_PER_BOOKING).optional(),
+};
+
+export interface TicketChoice {
+  quantity?: number;
+  items?: { tierId: string; quantity: number }[];
+  seats?: string[];
+}
+
+function checkChoice(b: TicketChoice, ctx: z.RefinementCtx) {
+  const given = [b.quantity, b.items, b.seats].filter((v) => v !== undefined).length;
+  if (given !== 1) {
+    ctx.addIssue({ code: 'custom', message: 'Choose your tickets', path: ['quantity'] });
+    return;
+  }
+  if (requestedCount(b) > MAX_TICKETS_PER_BOOKING) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `At most ${MAX_TICKETS_PER_BOOKING} tickets per booking`,
+      path: ['quantity'],
+    });
+  }
+  if (b.seats && new Set(b.seats).size !== b.seats.length) {
+    ctx.addIssue({ code: 'custom', message: 'A seat was picked twice', path: ['seats'] });
+  }
+}
+
 export const createBookingSchema = z
   .object({
     customerName: name,
     customerPhone: phoneSchema,
-    quantity: z.number().int().min(1).max(MAX_TICKETS_PER_BOOKING).optional(),
-    items: z
-      .array(
-        z.object({
-          tierId: z.string().uuid(),
-          quantity: z.number().int().min(1).max(MAX_TICKETS_PER_BOOKING),
-        }),
-      )
-      .min(1)
-      .max(MAX_TIERS)
-      .optional(),
-    seats: z.array(z.string().min(3).max(40)).min(1).max(MAX_TICKETS_PER_BOOKING).optional(),
+    ...ticketChoice,
     attendeeNames: z.array(z.string().trim().max(80)).max(MAX_TICKETS_PER_BOOKING).default([]),
+    /** The buyer ticked "send my tickets on WhatsApp". Without it nothing is sent unasked. */
+    whatsappConsent: z.boolean().default(false),
   })
   .superRefine((b, ctx) => {
-    const given = [b.quantity, b.items, b.seats].filter((v) => v !== undefined).length;
-    if (given !== 1) {
-      ctx.addIssue({ code: 'custom', message: 'Choose your tickets', path: ['quantity'] });
-      return;
-    }
-    const total =
-      b.quantity ?? b.seats?.length ?? (b.items ?? []).reduce((sum, i) => sum + i.quantity, 0);
-    if (total > MAX_TICKETS_PER_BOOKING) {
-      ctx.addIssue({
-        code: 'custom',
-        message: `At most ${MAX_TICKETS_PER_BOOKING} tickets per booking`,
-        path: ['quantity'],
-      });
-    }
-    if (b.seats && new Set(b.seats).size !== b.seats.length) {
-      ctx.addIssue({ code: 'custom', message: 'A seat was picked twice', path: ['seats'] });
-    }
-    if (b.attendeeNames.length > total) {
+    checkChoice(b, ctx);
+    if (b.attendeeNames.length > requestedCount(b)) {
       ctx.addIssue({
         code: 'custom',
         message: 'More attendee names than tickets',
@@ -220,8 +251,83 @@ export const createBookingSchema = z
     }
   });
 
+/** Tickets the organiser sells in person. No phone is needed when the ticket is printed. */
+export const cashSaleSchema = z
+  .object({
+    customerName: name,
+    customerPhone: phoneSchema.nullable().default(null),
+    ...ticketChoice,
+    whatsappConsent: z.boolean().default(false),
+  })
+  .superRefine((b, ctx) => {
+    checkChoice(b, ctx);
+    if (b.whatsappConsent && !b.customerPhone) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Enter the WhatsApp number',
+        path: ['customerPhone'],
+      });
+    }
+  });
+
+export const emailTicketsSchema = z.object({ email });
+
+export const forgotPasswordSchema = z.object({ email });
+export const resetPasswordSchema = z.object({
+  token: z.string().min(20).max(100),
+  newPassword: password,
+});
+export const setPasswordSchema = z.object({ password });
+
+export const createPayoutSchema = z.object({
+  eventId: z.string().uuid(),
+  direction: z.enum(PAYOUT_DIRECTIONS).default('TO_ORGANISER'),
+  amountPaise: z.number().int().min(1, 'Enter the amount').max(2_000_000_000),
+  method: z.enum(PAYOUT_METHODS),
+  reference: z.string().trim().max(60).default(''),
+  /** Calendar day the money moved, YYYY-MM-DD. */
+  paidOn: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the date'),
+  note: z.string().trim().max(200).default(''),
+});
+
+export const payoutSettingsSchema = z
+  .object({
+    sameDayBps: z.number().int().min(0).max(2000, 'At most 20%'),
+    nextDayBps: z.number().int().min(0).max(2000, 'At most 20%'),
+  })
+  .refine((s) => s.nextDayBps <= s.sameDayBps, {
+    message: 'Next day cannot cost more than same day',
+    path: ['nextDayBps'],
+  });
+
+export const requestPayoutSchema = z.object({
+  eventId: z.string().uuid(),
+  speed: z.enum(PAYOUT_SPEEDS),
+  /** Where the money should go, in the organiser's words. */
+  payTo: z.string().trim().min(5, 'Enter your UPI ID or bank details').max(200),
+});
+export const payRequestSchema = createPayoutSchema.pick({
+  method: true,
+  reference: true,
+  paidOn: true,
+  note: true,
+});
+export const declineRequestSchema = z.object({
+  reason: z.string().trim().min(3, 'Tell the organiser why').max(200),
+});
+
+/** Gate staff: phone, the code their organiser gave them, and the new password. */
+export const staffResetSchema = z.object({
+  phone: phoneSchema,
+  code: z
+    .string()
+    .transform((v) => v.replace(/\D/g, ''))
+    .refine((v) => v.length === 6, 'Enter the 6-digit code'),
+  newPassword: password,
+});
+
 /** Number of tickets a booking request asks for. */
-export const requestedCount = (b: CreateBookingInput): number =>
+export const requestedCount = (b: TicketChoice): number =>
   b.quantity ?? b.seats?.length ?? (b.items ?? []).reduce((sum, i) => sum + i.quantity, 0);
 
 export const confirmPaymentSchema = z.object({
@@ -245,5 +351,11 @@ export type UpdateSeatingInput = z.infer<typeof updateSeatingSchema>;
 export type TierInput = z.infer<typeof tierSchema>;
 export type CreateStaffInput = z.infer<typeof createStaffSchema>;
 export type CreateBookingInput = z.infer<typeof createBookingSchema>;
+export type CashSaleInput = z.infer<typeof cashSaleSchema>;
+export type CreatePayoutInput = z.infer<typeof createPayoutSchema>;
+export type PayoutSettingsInput = z.infer<typeof payoutSettingsSchema>;
+export type RequestPayoutInput = z.infer<typeof requestPayoutSchema>;
+export type PayRequestInput = z.infer<typeof payRequestSchema>;
+export type StaffResetInput = z.infer<typeof staffResetSchema>;
 export type ConfirmPaymentInput = z.infer<typeof confirmPaymentSchema>;
 export type ScanInput = z.infer<typeof scanSchema>;

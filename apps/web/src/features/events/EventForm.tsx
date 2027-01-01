@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import type { CreateEventInput, EventCategory, EventDto } from '@et/shared';
+import type { CreateEventInput, EventCategory, EventDto, TicketCharge } from '@et/shared';
 import { createEventSchema, EVENT_CATEGORIES, rupeesToPaise } from '@et/shared';
+import { useUser } from '../../app/auth';
 import { Button, Field, Input, Modal, Select, TextArea } from '../../components/ui';
 import { fromLocalInput, toLocalInput } from '../../lib/format';
+import { ChargeField } from './ChargeField';
 import { ImageUpload } from './ImageUpload';
 
 interface Props {
@@ -17,6 +19,8 @@ interface Props {
  * "Tickets & seating" on the event page. Validation uses the same zod schema as the server.
  */
 export function EventForm({ event, onSubmit, onClose }: Props) {
+  const user = useUser();
+  const titleLocked = !!event && user.role !== 'OWNER' && event.sold + event.held > 0;
   const simple = !event || (event.seatingMode === 'GENERAL' && event.tiers.length <= 1);
   const [title, setTitle] = useState(event?.title ?? '');
   const [venue, setVenue] = useState(event?.venue ?? '');
@@ -38,6 +42,7 @@ export function EventForm({ event, onSubmit, onClose }: Props) {
   const [banner, setBanner] = useState(
     event?.bannerId ? { id: event.bannerId, url: event.bannerUrl! } : null,
   );
+  const [charge, setCharge] = useState<TicketCharge>(event?.charge ?? { mode: 'NONE', value: 0 });
   const [error, setError] = useState<{ field?: string; message: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -51,6 +56,7 @@ export function EventForm({ event, onSubmit, onClose }: Props) {
       durationMinutes: duration ? Number(duration) : null,
       ageLimit,
       description,
+      charge,
       posterId: poster?.id ?? null,
       bannerId: banner?.id ?? null,
       startsAt: startsAt ? fromLocalInput(startsAt) : '',
@@ -80,8 +86,13 @@ export function EventForm({ event, onSubmit, onClose }: Props) {
   return (
     <Modal title={event ? 'Edit event' : 'New event'} onClose={onClose} wide>
       <div className="stack" style={{ gap: 14 }}>
-        <Field label="Title" error={err('title')}>
+        <Field
+          label="Title"
+          note={titleLocked ? 'Tickets are sold, so the name is locked' : undefined}
+          error={err('title')}
+        >
           <Input
+            disabled={titleLocked}
             value={title}
             onChange={(e) => setTitle(e.target.value)}
             placeholder="Lokdhara: a night of Marathi folk"
@@ -203,6 +214,13 @@ export function EventForm({ event, onSubmit, onClose }: Props) {
             onChange={setBanner}
           />
         </div>
+        <ChargeField
+          charge={charge}
+          onChange={setCharge}
+          pricePaise={simple ? rupeesToPaise(Number(price || 0)) : (event?.pricePaise ?? 0)}
+          commissionBps={event?.commissionBps ?? user.commissionBps}
+          error={err('charge')}
+        />
         <Field label="About the show" optional>
           <TextArea
             value={description}

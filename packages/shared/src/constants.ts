@@ -14,7 +14,8 @@ export type TicketState = (typeof TICKET_STATES)[number];
 export const SCAN_MODES = ['ENTRY', 'EXIT'] as const;
 export type ScanMode = (typeof SCAN_MODES)[number];
 
-export const MESSAGE_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'FAILED'] as const;
+/** AWAITING: the buyer has not asked for WhatsApp yet, so nothing is sent until they do. */
+export const MESSAGE_STATUSES = ['AWAITING', 'QUEUED', 'SENDING', 'SENT', 'FAILED'] as const;
 export type MessageStatus = (typeof MESSAGE_STATUSES)[number];
 
 /**
@@ -36,6 +37,38 @@ export type RefundStatus = (typeof REFUND_STATUSES)[number];
 
 export const PAYMENT_PROVIDERS = ['mock', 'razorpay'] as const;
 export type PaymentProviderName = (typeof PAYMENT_PROVIDERS)[number];
+
+/** ONLINE: paid through the site (or free). CASH: sold in person by the organiser, who keeps the cash. */
+export const BOOKING_SOURCES = ['ONLINE', 'CASH'] as const;
+export type BookingSource = (typeof BOOKING_SOURCES)[number];
+
+export const PAYOUT_METHODS = ['UPI', 'BANK', 'CASH'] as const;
+export type PayoutMethod = (typeof PAYOUT_METHODS)[number];
+
+/** Which way the money went: you paid the organiser, or they paid you (commission on cash sales). */
+export const PAYOUT_DIRECTIONS = ['TO_ORGANISER', 'FROM_ORGANISER'] as const;
+export type PayoutDirection = (typeof PAYOUT_DIRECTIONS)[number];
+
+/** How soon an organiser wants a payout. Sooner can cost a percentage, set by the platform owner. */
+export const PAYOUT_SPEEDS = ['SAME_DAY', 'NEXT_DAY', 'STANDARD'] as const;
+export type PayoutSpeed = (typeof PAYOUT_SPEEDS)[number];
+export const PAYOUT_REQUEST_STATUSES = ['PENDING', 'PAID', 'DECLINED', 'WITHDRAWN'] as const;
+export type PayoutRequestStatus = (typeof PAYOUT_REQUEST_STATUSES)[number];
+
+/** What an organiser adds on top of the ticket price; buyers see it as "Platform charges". */
+export const CHARGE_MODES = ['NONE', 'FIXED', 'PERCENT'] as const;
+export type ChargeMode = (typeof CHARGE_MODES)[number];
+/** Per ticket, so a slip of the finger cannot double a price. */
+export const MAX_CHARGE_PAISE = 50_000;
+
+/** Codes an organiser gives gate staff who forgot their password. */
+export const RESET_CODE_MINUTES = 10;
+export const RESET_CODE_ATTEMPTS = 5;
+
+/** Rows per page in the panel's lists. */
+export const PAGE_SIZE = 25;
+/** How often one booking's tickets can be emailed. */
+export const MAX_TICKET_EMAILS = 3;
 
 /** How long seats stay reserved while the customer pays. */
 export const HOLD_MINUTES = 15;

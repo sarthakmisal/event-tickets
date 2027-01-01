@@ -1,11 +1,11 @@
-import type { CreateStaffInput, UserDto } from '@et/shared';
+import type { CreateStaffInput, PersonDto, UserDto } from '@et/shared';
 import { conflict, forbidden, notFound } from '../../shared/errors';
 import type { Actor } from '../auth/actor';
 import type { AuthService } from '../auth/auth.service';
-import { toUserDto } from './user.mapper';
-import type { UsersRepository } from './users.repository';
+import { toPersonDto, toUserDto } from './user.mapper';
+import type { UsersRepository, UserWithOrg } from './users.repository';
 
-/** Gate staff management. Organisers manage their own staff; the owner manages all. */
+/** People management. Organisers manage their own gate staff; the owner manages everyone. */
 export function createStaffService(users: UsersRepository, auth: AuthService) {
   async function ownedStaff(actor: Actor, id: string) {
     const user = await users.findById(id);
@@ -14,10 +14,21 @@ export function createStaffService(users: UsersRepository, auth: AuthService) {
     return user;
   }
 
+  /** A new password never lets a disabled account back in, so say so instead of pretending. */
+  function assertEnabled(user: UserWithOrg) {
+    if (!user.active || user.organiser_active === false) {
+      throw conflict('This account is disabled. Enable it first');
+    }
+  }
+
   return {
-    async list(actor: Actor): Promise<UserDto[]> {
-      const scope = actor.role === 'OWNER' ? null : actor.organiserId;
-      return (await users.listGateStaff(scope)).map(toUserDto);
+    /** The owner sees every organiser and gate staff login; an organiser their own gate staff. */
+    async list(actor: Actor): Promise<PersonDto[]> {
+      const rows =
+        actor.role === 'OWNER'
+          ? await users.listPeople({ organiserId: null, roles: ['ORGANISER', 'GATE_STAFF'] })
+          : await users.listPeople({ organiserId: actor.organiserId, roles: ['GATE_STAFF'] });
+      return rows.map(toPersonDto);
     },
 
     async create(actor: Actor, input: CreateStaffInput): Promise<UserDto> {
@@ -33,8 +44,35 @@ export function createStaffService(users: UsersRepository, auth: AuthService) {
         organiser_id: actor.organiserId,
       });
       return toUserDto(
-        (await users.findById(row.id)) ?? { ...row, organiser_name: null, organiser_active: null },
+        (await users.findById(row.id)) ?? {
+          ...row,
+          organiser_name: null,
+          organiser_active: null,
+          organiser_commission_bps: null,
+        },
       );
+    },
+
+    /** Owner only (checked by the route): sets a new password for any organiser or gate staff member. */
+    async setPassword(id: string, password: string): Promise<void> {
+      const user = await users.findById(id);
+      if (!user || user.role === 'OWNER') throw notFound('User');
+      assertEnabled(user);
+      await auth.setPassword(user, password);
+    },
+
+    /**
+     * Gate staff cannot reset a password alone: whoever manages them makes a code and tells them. The
+     * code is shown once, works once and only for a few minutes.
+     */
+    async createResetCode(
+      actor: Actor,
+      id: string,
+    ): Promise<{ code: string; phone: string; expiresAt: string }> {
+      const user = await ownedStaff(actor, id);
+      assertEnabled(user);
+      const { code, expiresAt } = await auth.createStaffCode(user.id, actor.id);
+      return { code, phone: user.phone, expiresAt: expiresAt.toISOString() };
     },
 
     async setActive(actor: Actor, id: string, active: boolean): Promise<UserDto> {

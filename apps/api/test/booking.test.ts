@@ -25,6 +25,13 @@ beforeAll(async () => {
 });
 afterAll(() => ctx.close());
 
+/** [platform fee, organiser share] of a booking, as the organiser sees it. */
+async function split(eventId: string, bookingId: string): Promise<number[]> {
+  const { bookings } = (await organiser.get(`/api/bookings?eventId=${eventId}`)).body;
+  const b = bookings.find((x: { id: string }) => x.id === bookingId);
+  return [b.platformFeePaise, b.organiserSharePaise];
+}
+
 describe('paid booking', () => {
   it('holds seats, takes payment, splits commission, issues tickets and queues WhatsApp', async () => {
     const eventId = await publishEvent(organiser, { pricePaise: 49_900, capacity: 5 });
@@ -43,8 +50,7 @@ describe('paid booking', () => {
     expect(confirmed.status).toBe(200);
     const paid = confirmed.body.booking;
     expect(paid.status).toBe('PAID');
-    expect(paid.platformFeePaise).toBe(9_980); // 10% commission
-    expect(paid.organiserSharePaise).toBe(89_820);
+    expect(await split(eventId, paid.id)).toEqual([9_980, 89_820]); // 10% commission
     expect(paid.tickets.map((t: { attendeeName: string }) => t.attendeeName)).toEqual([
       'Asha',
       'Test Customer +1',
@@ -176,11 +182,12 @@ describe('commission', () => {
 
     const created = (await anon.post(`/api/public/events/${eventId}/bookings`, booking(1))).body;
     const paid = (await payAndConfirm(anon, created)).body.booking;
-    expect(paid.platformFeePaise).toBe(1_000); // still 10%
+    expect((await split(eventId, paid.id))[0]).toBe(1_000); // still 10%
 
     const newer = await publishEvent(organiser, { pricePaise: 10_000, capacity: 5 });
     const created2 = (await anon.post(`/api/public/events/${newer}/bookings`, booking(1))).body;
-    expect((await payAndConfirm(anon, created2)).body.booking.platformFeePaise).toBe(2_500);
+    const paid2 = (await payAndConfirm(anon, created2)).body.booking;
+    expect((await split(newer, paid2.id))[0]).toBe(2_500);
     await owner.patch(`/api/organisers/${orgId}`, { commissionBps: 1000 });
   });
 
@@ -205,9 +212,7 @@ describe('event lifecycle and access', () => {
     ).body;
     const pending = (await anon.post(`/api/public/events/${eventId}/bookings`, booking(1))).body;
 
-    expect((await organiser.patch(`/api/events/${eventId}`, { status: 'CANCELLED' })).status).toBe(
-      200,
-    );
+    expect((await owner.patch(`/api/events/${eventId}`, { status: 'CANCELLED' })).status).toBe(200);
 
     const bookings = (await organiser.get(`/api/bookings?eventId=${eventId}`)).body.bookings;
     const p = bookings.find((b: { id: string }) => b.id === paid.booking.id);

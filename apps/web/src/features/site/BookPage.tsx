@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import type { CreatedBookingDto, CreateBookingInput, PublicEventDto, SeatMapDto } from '@et/shared';
-import { createBookingSchema, expandLayout, seatLabel } from '@et/shared';
+import { chargeOn, createBookingSchema, expandLayout, seatLabel } from '@et/shared';
 import { Icon } from '../../components/Icon';
 import { pickSeats, SeatMap } from '../../components/SeatMap';
 import { useToast } from '../../components/ui';
@@ -10,6 +10,7 @@ import { api, ApiError } from '../../lib/api';
 import { formatINR } from '../../lib/format';
 import { errorMessage, useQuery } from '../../lib/hooks';
 import { payWithRazorpay } from '../public/checkout';
+import { recall } from './known';
 import { Poster } from './Poster';
 import { SiteLayout } from './SiteLayout';
 import { SiteModal } from './SiteModal';
@@ -33,6 +34,10 @@ interface Line {
   label: string | null;
   pricePaise: number;
 }
+
+/** Added by the organiser on top of each paid ticket. */
+const chargesFor = (event: PublicEventDto, lines: Line[]) =>
+  lines.reduce((sum, l) => sum + chargeOn(l.pricePaise, event.charge), 0);
 
 function useCountdown(iso: string | null): number {
   const [left, setLeft] = useState(0);
@@ -61,7 +66,7 @@ function Stepper({ step, seated }: { step: Step; seated: boolean }) {
           className={i < at ? 'is-done' : i === at ? 'is-on' : ''}
           aria-current={i === at ? 'step' : undefined}
         >
-          <span>{i < at ? <Icon name="check" /> : i + 1}</span>
+          <Icon name="bell" />
           {s.label}
         </li>
       ))}
@@ -83,7 +88,8 @@ function Summary({
   children: React.ReactNode;
   countControl?: React.ReactNode;
 }) {
-  const total = lines.reduce((s, l) => s + l.pricePaise, 0);
+  const charges = chargesFor(event, lines);
+  const total = lines.reduce((s, l) => s + l.pricePaise, 0) + charges;
   const groups = new Map<string, Line[]>();
   for (const l of lines) groups.set(l.tierName, [...(groups.get(l.tierName) ?? []), l]);
   return (
@@ -122,6 +128,12 @@ function Summary({
         ) : (
           <p className="summary-empty">Nothing picked yet.</p>
         )}
+        {charges > 0 && (
+          <div className="summary-charge">
+            <span>Platform charges</span>
+            <b>{formatINR(charges)}</b>
+          </div>
+        )}
         <div className="summary-total">
           <span>Total</span>
           <b>{total === 0 && lines.length ? 'Free' : formatINR(total)}</b>
@@ -134,10 +146,12 @@ function Summary({
 
 /** Step 3: seats are held; pay with Razorpay (or the stand-in checkout in test mode). */
 function Pay({
+  consent,
   created,
   onPaid,
   onBack,
 }: {
+  consent: boolean;
   created: CreatedBookingDto;
   onPaid: () => void;
   onBack: () => void;
@@ -188,7 +202,7 @@ function Pay({
     try {
       const result = await payWithRazorpay(payment, {
         name: booking.customerName,
-        phone: booking.customerPhone,
+        phone: booking.customerPhone ?? '',
       });
       if (result.kind === 'paid') await confirm(result.confirm);
       else if (result.lastError) setError(`Payment failed: ${result.lastError}. Try again.`);
@@ -224,8 +238,20 @@ function Pay({
           </>
         )}
       </div>
+      {booking.chargePaise > 0 && (
+        <p className="paybox-to">
+          Tickets {formatINR(booking.amountPaise - booking.chargePaise)} + platform charges{' '}
+          {formatINR(booking.chargePaise)}
+        </p>
+      )}
       <p className="paybox-to">
-        Tickets go to WhatsApp <b>+91 {booking.customerPhone}</b>
+        {consent ? (
+          <>
+            Tickets also go to WhatsApp <b>+91 {booking.customerPhone}</b>
+          </>
+        ) : (
+          'Your tickets open here right after payment.'
+        )}
       </p>
       {error && (
         <p className="form-err" role="alert">
@@ -291,7 +317,7 @@ export function BookPage() {
   const [params, setParams] = useSearchParams();
   const navigate = useNavigate();
   const toast = useToast();
-  const eventQ = useQuery(() => api.public.event(id), [id]);
+  const eventQ = useQuery(() => api.public.event(id), [id], undefined, recall(id));
   const event = eventQ.data;
   const hue = useHue(event?.id ?? id, event?.posterUrl ?? null);
   const seated = event?.seatingMode === 'SEATED';
@@ -308,6 +334,7 @@ export function BookPage() {
   const [focusTier, setFocusTier] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [consent, setConsent] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [created, setCreated] = useState<CreatedBookingDto | null>(null);
@@ -322,6 +349,11 @@ export function BookPage() {
     [map],
   );
   const multipleSections = (map?.layout.sections.length ?? 0) > 1;
+
+  // Each step starts at its top; on phones the last one often ended far down the page.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [step]);
 
   // Someone else bought a seat we had picked: drop it and say so.
   useEffect(() => {
@@ -383,7 +415,8 @@ export function BookPage() {
           pricePaise: t.pricePaise,
         })),
       );
-  const total = lines.reduce((s, l) => s + l.pricePaise, 0);
+  const charges = chargesFor(event, lines);
+  const total = lines.reduce((s, l) => s + l.pricePaise, 0) + charges;
   const count = lines.length;
   const ready = seated ? count === wanted : count > 0;
 
@@ -398,6 +431,7 @@ export function BookPage() {
     customerName: name,
     customerPhone: phone,
     attendeeNames: [],
+    whatsappConsent: consent && total > 0,
     ...(seated
       ? { seats: picked }
       : {
@@ -421,7 +455,9 @@ export function BookPage() {
     try {
       const result = await api.public.book(event!.id, parsed.data);
       if (!result.payment) {
-        navigate(`/b/${result.booking.id}?t=${encodeURIComponent(result.accessToken)}`);
+        navigate(`/b/${result.booking.id}?t=${encodeURIComponent(result.accessToken)}`, {
+          state: { curtain: true },
+        });
         return;
       }
       setCreated(result);
@@ -571,6 +607,11 @@ export function BookPage() {
                       </div>
                       <b className="ticketrow-price">
                         {t.pricePaise === 0 ? 'Free' : formatINR(t.pricePaise)}
+                        {chargeOn(t.pricePaise, event.charge) > 0 && (
+                          <span className="price-extra">
+                            + {formatINR(chargeOn(t.pricePaise, event.charge))} charges
+                          </span>
+                        )}
                       </b>
                       <div className="stepperq" role="group" aria-label={`${t.name} tickets`}>
                         <button
@@ -601,9 +642,11 @@ export function BookPage() {
 
           {step === 'details' && (
             <form className="details" onSubmit={(e) => void submitDetails(e)} noValidate>
-              <h1 className="book-h">Where should we send your tickets?</h1>
+              <h1 className="book-h">Your details</h1>
               <p className="book-sub">
-                Your QR tickets arrive on WhatsApp, and stay on your booking page.
+                Your QR tickets open on your booking page right after{' '}
+                {total === 0 ? 'you confirm' : 'payment'}.
+                {total === 0 && ' You can also get them on WhatsApp from there.'}
               </p>
               <label className="sfield">
                 <span>Full name</span>
@@ -637,11 +680,32 @@ export function BookPage() {
                   <small>Just the 10 digits; no need for +91.</small>
                 )}
               </label>
+              {total > 0 && (
+                <label className="scheck">
+                  <input
+                    type="checkbox"
+                    checked={consent}
+                    onChange={(e) => setConsent(e.target.checked)}
+                  />
+                  <span>Send my tickets to this number on WhatsApp</span>
+                </label>
+              )}
               {(errors.seats || errors.items || errors.quantity) && (
                 <p className="form-err" role="alert">
                   {errors.seats ?? errors.items ?? errors.quantity}
                 </p>
               )}
+              <p className="book-hint">
+                By booking you accept the{' '}
+                <Link to="/terms" target="_blank">
+                  Terms
+                </Link>{' '}
+                and{' '}
+                <Link to="/refunds" target="_blank">
+                  Refund policy
+                </Link>
+                .
+              </p>
               <div className="details-actions">
                 <button type="button" className="cta ghost" onClick={() => setStep('select')}>
                   Back
@@ -659,9 +723,12 @@ export function BookPage() {
 
           {step === 'pay' && created && (
             <Pay
+              consent={consent}
               created={created}
               onPaid={() =>
-                navigate(`/b/${created.booking.id}?t=${encodeURIComponent(created.accessToken)}`)
+                navigate(`/b/${created.booking.id}?t=${encodeURIComponent(created.accessToken)}`, {
+                  state: { curtain: true },
+                })
               }
               onBack={() => void backFromPay()}
             />
@@ -697,6 +764,7 @@ export function BookPage() {
             <b>{formatINR(total)}</b>
             <span>
               {count} {count === 1 ? 'ticket' : 'tickets'}
+              {charges > 0 && `, with ${formatINR(charges)} platform charges`}
             </span>
           </div>
           <button
